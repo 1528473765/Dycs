@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
+#import <CoreFoundation/CoreFoundation.h>
 
 @interface DYPublishInfoPrefs : PSListController
 @end
@@ -107,11 +108,17 @@
 
         [a addObject:[PSSpecifier groupSpecifierWithName:@"智能视频进度条"]];
         [a addObject:toggle(@"智能进度条", @"DYPI_SmartProgress",
-                            @"开启后播放时常显进度条；30 秒以上显示完整轨道，30 秒及以下只显示已播放部分。关闭后恢复抖音默认行为。")];
-        [a addObject:toggle(@"短视频只显示已播放部分", @"DYPI_PlayedOnly",
-                            @"仅对 30 秒及以下的视频隐藏未播放轨道；时长读取失败时保留完整轨道，避免长视频进度条消失。")];
+                            @"开启后：视频时长高于 30 秒时进度条常显；30 秒及以下时只显示已播放部分。")];
+        PSSpecifier *playedOnlyToggle = toggle(@"进度条只显示已播时间", @"DYPI_PlayedOnly",
+                            @"独立控制短视频是否隐藏未播放轨道；仅对 30 秒及以下的视频生效。");
+        [playedOnlyToggle setProperty:@NO forKey:@"default"];
+        [a addObject:playedOnlyToggle];
+        PSSpecifier *alwaysShowToggle = toggle(@"进度条常显", @"DYPI_AlwaysShowProgressBar",
+                            @"强制显示进度条，不受抖音自动隐藏行为影响。");
+        [alwaysShowToggle setProperty:@NO forKey:@"default"];
+        [a addObject:alwaysShowToggle];
         PSSpecifier *durationToggle = toggle(@"显示视频时长", @"DYPI_ShowVideoDuration",
-                            @"参考 DYKiller，在进度条附近显示当前播放时间和视频总时长。");
+                            @"在进度条附近显示当前播放时间和视频总时长。");
         [durationToggle setProperty:@NO forKey:@"default"];
         [a addObject:durationToggle];
 
@@ -120,7 +127,7 @@
             detail:nil cell:PSSegmentCell edit:nil];
         [style setProperty:@"DYPI_VideoDurationStyle" forKey:@"key"];
         [style setProperty:@"com.dy.publishinfo" forKey:@"defaults"];
-        [style setProperty:@0 forKey:@"default"];
+        [style setProperty:@1 forKey:@"default"];
         [style setProperty:@[@0, @1, @2, @3, @4, @5] forKey:@"values"];
         [style setProperty:@[@"关闭", @"两端", @"右端上方", @"右端下方", @"两端上方", @"两端下方"] forKey:@"titles"];
         [style setProperty:@"选择视频时长文字的位置，布局方式参考 DYKiller。" forKey:@"footerText"];
@@ -149,6 +156,7 @@
     d[s.properties[@"key"]] = v;
 
     [d writeToFile:p atomically:YES];
+    CFPreferencesAppSynchronize(CFSTR("com.dy.publishinfo"));
 }
 
 @end

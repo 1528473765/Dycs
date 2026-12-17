@@ -7,6 +7,7 @@ static NSString * const kSmartKey = @"DYPI_SmartProgress";
 static NSString * const kDurationKey = @"DYPI_ShowVideoDuration";
 static NSString * const kDurationStyleKey = @"DYPI_VideoDurationStyle";
 static NSString * const kPlayedOnlyKey = @"DYPI_PlayedOnly";
+static NSString * const kAlwaysShowKey = @"DYPI_AlwaysShowProgressBar";
 
 static id DYReadValue(NSString *key) {
     CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, kDYDomain);
@@ -18,6 +19,7 @@ static BOOL DYBool(NSString *key, BOOL fallback) {
 static NSInteger DYInteger(NSString *key, NSInteger fallback) {
     id v = DYReadValue(key); return v ? [v integerValue] : fallback;
 }
+
 @interface AWEFeedProgressSlider : UIView
 @property(nonatomic, weak) id progressSliderDelegate;
 @property(nonatomic, strong) UIView *sliderRightView;
@@ -43,20 +45,48 @@ static double DYDurationForSlider(AWEFeedProgressSlider *slider) {
     AWEDProgressCoreContainer *core = DYCoreForSlider(slider);
     if (!core || ![core respondsToSelector:@selector(videoDuration)]) return 0;
     double duration = [core videoDuration];
-    // Douyin's videoDuration is milliseconds (same source used by DYKiller).
+    // Douyin's videoDuration is milliseconds.
     return duration > 0 ? duration / 1000.0 : 0;
+}
+
+// The hide/state plugins do not expose a stable public slider property in all
+// Douyin 41.4.0 builds. Resolve the currently visible slider from the view tree.
+static AWEFeedProgressSlider *DYFindSliderInView(UIView *view) {
+    if ([view isKindOfClass:NSClassFromString(@"AWEFeedProgressSlider")])
+        return (AWEFeedProgressSlider *)view;
+    for (UIView *child in view.subviews) {
+        AWEFeedProgressSlider *found = DYFindSliderInView(child);
+        if (found) return found;
+    }
+    return nil;
+}
+static AWEFeedProgressSlider *DYCurrentSlider(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    for (UIWindow *window in app.windows) {
+        if (window.hidden || window.alpha < 0.01) continue;
+        AWEFeedProgressSlider *slider = DYFindSliderInView(window);
+        if (slider) return slider;
+    }
+    return nil;
+}
+static BOOL DYShouldKeepProgressVisible(void) {
+    if (DYBool(kAlwaysShowKey, NO)) return YES;
+    if (!DYBool(kSmartKey, YES)) return NO;
+    double duration = DYDurationForSlider(DYCurrentSlider());
+    // Smart mode only pins long videos. Unknown duration falls back to Douyin.
+    return duration > 30.0;
 }
 
 %hook AWEDProgressHidePluginContainer
 - (BOOL)shouldTransparentProgressSliderOnStableState {
-    if (DYBool(kSmartKey, YES)) return NO;
+    if (DYShouldKeepProgressVisible()) return NO;
     return %orig;
 }
 %end
 
 %hook AWEDProgressStateChangeContainer
 - (BOOL)shouldTransparentProgressSliderOnStableState {
-    if (DYBool(kSmartKey, YES)) return NO;
+    if (DYShouldKeepProgressVisible()) return NO;
     return %orig;
 }
 %end
@@ -68,10 +98,12 @@ static double DYDurationForSlider(AWEFeedProgressSlider *slider) {
     UIView *unplayed = [self respondsToSelector:@selector(sliderRightView)] ? self.sliderRightView : nil;
     if (!unplayed) return;
     double duration = DYDurationForSlider(self);
-    // Unknown duration: do not hide the track; this avoids falsely treating
-    // a long video as a short one during feed-cell reuse / async model binding.
-    BOOL hideUnplayed = duration > 0 && duration <= 30.0 && DYBool(kPlayedOnlyKey, YES);
+    BOOL smartShortVideo = DYBool(kSmartKey, YES) && duration > 0 && duration <= 30.0;
+    // Played-only is an independent option; smart mode applies the same visual
+    // treatment automatically to videos of 30 seconds or less.
+    BOOL hideUnplayed = DYBool(kPlayedOnlyKey, NO) || smartShortVideo;
     unplayed.alpha = hideUnplayed ? 0.0 : 1.0;
+    unplayed.hidden = hideUnplayed;
 }
 %end
 
@@ -97,13 +129,16 @@ static UILabel *DYLabel(UIView *host, const void *key) {
 }
 static void DYUpdateDurationLabels(AWEFeedProgressSlider *slider, double elapsed, double total) {
     UIView *host = slider.superview; if (!host) return;
-    NSInteger style = DYInteger(kDurationStyleKey, 0);
+    NSInteger style = DYInteger(kDurationStyleKey, 1);
     if (!DYBool(kDurationKey, NO) || style < 1 || style > 5 || total <= 0) {
         UILabel *l = objc_getAssociatedObject(host, kDYDurationLabelLeft), *r = objc_getAssociatedObject(host, kDYDurationLabelRight);
         l.hidden = YES; r.hidden = YES; return;
     }
     UILabel *left = DYLabel(host, kDYDurationLabelLeft), *right = DYLabel(host, kDYDurationLabelRight);
     left.hidden = NO; right.hidden = NO;
+    // Some builds report progress in milliseconds while others report seconds.
+    if (elapsed > total * 2.0) elapsed /= 1000.0;
+    elapsed = MIN(MAX(elapsed, 0.0), total);
     NSString *now = DYTimeString(elapsed), *end = DYTimeString(total);
     left.text = style == 2 || style == 3 ? [NSString stringWithFormat:@"%@ / %@", now, end] : now;
     right.text = (style == 2 || style == 3) ? @"" : end;
