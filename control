@@ -1,0 +1,9 @@
+Package: com.dy.publishinfo
+Name: DYPublishInfo
+Version: 0.1.1
+Architecture: iphoneos-arm
+Description: Douyin playback-page publish time and region display
+Section: Tweaks
+Depends: firmware (>= 14.0), mobilesubstrate
+Maintainer: DYPublishInfo
+Author: DYPublishInfo
