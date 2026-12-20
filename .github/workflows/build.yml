@@ -1,0 +1,111 @@
+name: Build DYPublishInfo
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Theos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export THEOS="$GITHUB_WORKSPACE/theos"
+
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Install iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone https://github.com/theos/sdks.git /tmp/sdks
+
+          mkdir -p "$THEOS/sdks"
+
+          SDK_COUNT=$(find /tmp/sdks -maxdepth 1 -type d -name 'iPhoneOS*.sdk' | wc -l | tr -d ' ')
+
+          if [ "$SDK_COUNT" -eq 0 ]; then
+            echo "ERROR: No iPhoneOS SDK found!"
+            exit 1
+          fi
+
+          find /tmp/sdks -maxdepth 1 -type d -name 'iPhoneOS*.sdk' \
+            -exec cp -R {} "$THEOS/sdks/" \;
+
+          ls -la "$THEOS/sdks"
+
+      - name: Install ldid
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          brew install ldid
+
+          command -v ldid
+          ldid -h || true
+
+      - name: Build dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make clean
+
+          rm -rf output
+          mkdir -p output
+
+          make
+
+          DYLIB=$(find .theos -type f -name 'DYPublishInfo.dylib' -print -quit)
+
+          if [ -z "$DYLIB" ]; then
+            echo "ERROR: DYPublishInfo.dylib not found!"
+            exit 1
+          fi
+
+          cp "$DYLIB" output/DYPublishInfo.dylib
+
+          test -s output/DYPublishInfo.dylib
+
+          file output/DYPublishInfo.dylib
+
+      - name: Build Rootless DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make clean
+
+          rm -rf packages
+
+          make package THEOS_PACKAGE_SCHEME=rootless
+
+          DEB=$(find packages -type f -name '*.deb' -print -quit)
+
+          if [ -z "$DEB" ]; then
+            echo "ERROR: Rootless DEB not found!"
+            exit 1
+          fi
+
+          cp "$DEB" output/DYPublishInfo-rootless.deb
+
+          test -s output/DYPublishInfo-rootless.deb
+
+          ls -lh output/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DYPublishInfo-build
+          path: output/*
+          if-no-files-found: error
