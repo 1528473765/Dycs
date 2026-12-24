@@ -317,7 +317,8 @@ static NSString *RegionText(id model) {
 @property (nonatomic) BOOL dypi_previousNavigationBarHidden;
 @property (nonatomic, strong) UINavigationBarAppearance *dypi_previousStandardAppearance;
 @property (nonatomic, strong) UINavigationBarAppearance *dypi_previousScrollEdgeAppearance;
-@property (nonatomic) BOOL dypi_editingBadgeColor;\n@property (nonatomic, copy) NSString *dypi_editingColorKey;
+@property (nonatomic, assign) BOOL dypi_editingBadgeColor;
+@property (nonatomic, copy) NSString *dypi_editingColorKey;
 - (instancetype)initWithHostController:(UIViewController *)hostController;
 - (void)dypi_updateAppearance;
 @end
