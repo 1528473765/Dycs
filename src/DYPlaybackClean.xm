@@ -17,6 +17,7 @@ static NSHashTable<UIView *> *gDYCleanStacks;
 static NSHashTable<UIView *> *gDYCleanEntries;
 static NSHashTable<id> *gDYCleanStickerManagers;
 
+@class AWESettingItemModel;
 @interface AFDRecommendToFriendEntranceLabel : UILabel @end
 @interface AWEPlayInteractionGeneralTagView : UIView @end
 @interface AWEFeedRelationView : UIView @end
