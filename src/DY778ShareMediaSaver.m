@@ -194,7 +194,7 @@ static BOOL DY778MediaURLValid(NSString *value) {
         CGImageRef decoded=CGImageSourceCreateImageAtIndex(reader,0,NULL);
         if (decoded) {
             CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef context=space ? CGBitmapContextCreate(NULL,CGImageGetWidth(decoded),CGImageGetHeight(decoded),8,0,space,kCGImageAlphaNoneSkipLast) : NULL;
+            CGContextRef context=space ? CGBitmapContextCreate(NULL,CGImageGetWidth(decoded),CGImageGetHeight(decoded),8,0,space,(CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
             if (context) {
                 CGContextDrawImage(context,CGRectMake(0,0,CGImageGetWidth(decoded),CGImageGetHeight(decoded)),decoded);
                 CGImageRef rgb=CGBitmapContextCreateImage(context);
