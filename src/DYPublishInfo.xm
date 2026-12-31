@@ -1,6 +1,11 @@
 #import "DKPublishRegion.h"
 #import "DYVideoInfo.h"
 #import "DYVideoBadge.h"
+#import "DY778Core.h"
+#import "DY778ShareParser.h"
+#import "DY778AccountScope.h"
+#import "DY778QuietUI.h"
+#import "DYShareParserSettings.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -334,12 +339,34 @@ static NSString *RegionText(id model) {
     [self.navigationController setNavigationBarHidden:self.dypi_previousNavigationBarHidden
                                              animated:NO];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 13; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 1 : 13;
+}
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return nil;
+    return section == 0 ? @"分类导航" : @"播放页信息";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DYPINavigationCell"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"DYPINavigationCell"];
+        cell.textLabel.text = @"作品解析";
+        cell.detailTextLabel.text = @"分享按钮排序、作品下载与弹窗外观";
+        cell.accessoryView = nil;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        if (@available(iOS 13.0, *)) {
+            cell.textLabel.textColor = UIColor.labelColor;
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        } else {
+            BOOL dark = [self dypi_douyinThemeStyle] == UIUserInterfaceStyleDark;
+            cell.textLabel.textColor = dark ? UIColor.whiteColor : UIColor.blackColor;
+            cell.detailTextLabel.textColor = cell.textLabel.textColor;
+            cell.backgroundColor = dark ? [UIColor colorWithWhite:0.12 alpha:1.0] : UIColor.whiteColor;
+        }
+        return cell;
+    }
     BOOL isSwitch = indexPath.row < 7;
     NSString *reuseID = isSwitch ? @"DYPISettingSwitchCell" : @"DYPISettingColorCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:reuseID];
@@ -412,6 +439,12 @@ static NSString *RegionText(id model) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        UIViewController *page = DYCreateShareParserSettingsController();
+        if (self.navigationController) [self.navigationController pushViewController:page animated:YES];
+        else [self presentViewController:page animated:YES completion:nil];
+        return;
+    }
     if (indexPath.row == 7 || indexPath.row == 9) {
         self.dypi_editingBadgeColor = indexPath.row == 9;
         UIColorPickerViewController *picker = [UIColorPickerViewController new];
@@ -465,12 +498,12 @@ static NSString *RegionText(id model) {
 }
 - (void)dypi_badgeOffsetChanged:(UIStepper *)sender {
     DYPIWriteDoublePref(kBadgeVerticalOffset, sender.value);
-    [self.tableView reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:11 inSection:0] ]
+    [self.tableView reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:11 inSection:1] ]
                           withRowAnimation:UITableViewRowAnimationNone];
 }
 - (void)dypi_fontSizeChanged:(UIStepper *)sender {
     DYPIWriteDoublePref(kFontSizeOffset, sender.value);
-    [self.tableView reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:12 inSection:0] ]
+    [self.tableView reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:12 inSection:1] ]
                           withRowAnimation:UITableViewRowAnimationNone];
 }
 - (void)dypi_switchChanged:(UISwitch *)sender {
@@ -675,6 +708,13 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
 %ctor {
     @autoreleasepool {
         %init;
+        DY778RegisterDefaults();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DY778RegisterDefaults();
+            DY778InstallAccountScope();
+            DY778InstallShareParser();
+            DY778InstallQuietUI();
+        });
         if (!NSClassFromString(@"AWEPlayInteractionTimestampElement"))
             NSLog(@"[DYPublishInfo] playback timestamp element class not found");
         if (!NSClassFromString(@"AWESettingsViewModel"))
