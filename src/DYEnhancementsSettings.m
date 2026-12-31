@@ -11,6 +11,7 @@ NSString *const DYEnhanceProgressTimeStyleKey = @"enhance.progressTimeStyle";
 NSString *const DYEnhanceModernLongPressPanelKey = @"enhance.modernLongPressPanel";
 NSString *const DYEnhanceLongPressPanelBlurKey = @"enhance.longPressPanelBlur";
 NSString *const DYEnhanceLongPressPanelDarkKey = @"enhance.longPressPanelDark";
+NSString *const DYEnhanceOriginalPlaybackKey = @"enhance.originalPlayback";
 
 BOOL DYEnhanceVideoFullscreenOn(void) { return DY778Bool(DYEnhanceVideoFullscreenKey); }
 BOOL DYEnhanceProgressAlwaysVisibleOn(void) { return DY778Bool(DYEnhanceProgressAlwaysVisibleKey); }
@@ -18,6 +19,7 @@ BOOL DYEnhanceProgressPlayedOnlyOn(void) { return DY778Bool(DYEnhanceProgressPla
 BOOL DYEnhanceModernLongPressPanelOn(void) { return DY778Bool(DYEnhanceModernLongPressPanelKey); }
 BOOL DYEnhanceLongPressPanelBlurOn(void) { return DY778Bool(DYEnhanceLongPressPanelBlurKey); }
 BOOL DYEnhanceLongPressPanelDarkOn(void) { return DY778Bool(DYEnhanceLongPressPanelDarkKey); }
+BOOL DYEnhanceOriginalPlaybackOn(void) { return DY778Bool(DYEnhanceOriginalPlaybackKey); }
 NSInteger DYEnhanceProgressTimeStyle(void) {
     NSInteger value = (NSInteger)DY778Number(DYEnhanceProgressTimeStyleKey);
     return value > 0 && value <= 5 ? value : 0;
@@ -44,11 +46,12 @@ UIViewController *DYCreateEnhancementsSettingsController(void) {
                 @"values": @[@0, @1, @2, @3, @4, @5]}
           ]},
         @{@"title": @"长按面板",
-          @"footer": @"启用新版长按面板：强制启用抖音灰度测试的新版长按面板。长按面板玻璃效果、长按面板深色模式：开启任意一项后使用深色玻璃样式；两项都关闭时跟随系统深浅色。",
+          @"footer": @"启用新版长按面板：强制启用抖音灰度测试的新版长按面板。长按面板玻璃效果、长按面板深色模式：开启任意一项后使用深色玻璃样式；两项都关闭时跟随系统深浅色。原画播放：在视频长按面板增加「原画播放」，点击后手动切换到当前视频的最高码率源；会消耗更多流量。",
           @"rows": @[
               @{@"kind": @"switch", @"title": @"启用新版长按面板", @"key": DYEnhanceModernLongPressPanelKey},
               @{@"kind": @"switch", @"title": @"长按面板玻璃效果", @"key": DYEnhanceLongPressPanelBlurKey},
-              @{@"kind": @"switch", @"title": @"长按面板深色模式", @"key": DYEnhanceLongPressPanelDarkKey}
+              @{@"kind": @"switch", @"title": @"长按面板深色模式", @"key": DYEnhanceLongPressPanelDarkKey},
+              @{@"kind": @"switch", @"title": @"原画播放", @"key": DYEnhanceOriginalPlaybackKey}
           ]}
     ];
     return DYNativeSettingsCreatePage(@"功能增强", sections, ^(NSString *key, UIViewController *presenter) {
