@@ -98,7 +98,7 @@ static id DYCleanRowElement(UIView *row) {
     return DYCleanIsKind(row, @"AWEBaseElementView") ? DYCleanValue(row, @"element") : nil;
 }
 
-static UIViewController *DYCleanPlayInteractionControllerForView(UIView *view);
+static AWEPlayInteractionViewController *DYCleanPlayInteractionControllerForView(UIView *view);
 
 static void DYCleanApplyManagedHidden(UIView *view, NSInteger mode) {
     if (!view) return;
@@ -126,8 +126,7 @@ static void DYCleanApplyManagedHidden(UIView *view, NSInteger mode) {
     }
 }
 
-static void DYCleanApplyRow(UIView *row, NSString *key) {
-    NSInteger mode = DYCleanModeFor(key);
+static void DYCleanApplyRowMode(UIView *row, NSInteger mode) {
     if (mode == DYCleanModeHide) {
         DYEnhanceFade(row, 0.0, CGSizeZero);
         NSNumber *orig = objc_getAssociatedObject(row, &kDYCleanOrigHiddenKey);
@@ -149,6 +148,10 @@ static void DYCleanApplyRow(UIView *row, NSString *key) {
             objc_setAssociatedObject(row, &kDYCleanOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
+}
+
+static void DYCleanApplyRow(UIView *row, NSString *key) {
+    DYCleanApplyRowMode(row, DYCleanModeFor(key));
 }
 
 #pragma mark - 元素识别
@@ -344,7 +347,7 @@ static NSString *DYBottomEntryTitle(NSDictionary *entry) {
 }
 
 static BOOL DYBottomStackIsBottom(UIView *stack) {
-    UIViewController *controller = DYCleanPlayInteractionControllerForView(stack);
+    AWEPlayInteractionViewController *controller = DYCleanPlayInteractionControllerForView(stack);
     return controller && controller.bottomContainerView == stack;
 }
 
@@ -422,11 +425,11 @@ static void DYBottomSyncBackgrounds(UIView *view, BOOL transparent) {
 
 #pragma mark - 应用
 
-static UIViewController *DYCleanPlayInteractionControllerForView(UIView *view) {
+static AWEPlayInteractionViewController *DYCleanPlayInteractionControllerForView(UIView *view) {
     Class cls = NSClassFromString(@"AWEPlayInteractionViewController");
     if (!cls) return nil;
     for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:cls]) return (UIViewController *)responder;
+        if ([responder isKindOfClass:cls]) return (AWEPlayInteractionViewController *)responder;
     }
     return nil;
 }
@@ -437,8 +440,7 @@ void DYPlaybackCleanApplyStack(UIView *stack) {
     if (!gDYCleanStacks) gDYCleanStacks = [NSHashTable weakObjectsHashTable];
     [gDYCleanStacks addObject:stack];
     UIStackView *stackView = (UIStackView *)stack;
-    UIViewController *controller = DYCleanPlayInteractionControllerForView(stack);
-    BOOL isBottomStack = controller && controller.bottomContainerView == stack;
+    BOOL isBottomStack = DYBottomStackIsBottom(stack);
     for (UIView *row in stackView.arrangedSubviews) {
         id element = DYCleanRowElement(row);
         if (!element) continue;
@@ -446,7 +448,7 @@ void DYPlaybackCleanApplyStack(UIView *stack) {
             DYBottomRecordRow(row);
             NSString *modeKey = nil;
             NSInteger mode = DYBottomRowMode(row, &modeKey);
-            DYCleanApplyRow(row, mode);
+            DYCleanApplyRowMode(row, mode);
             DYBottomSyncBackgrounds(row, DY778Bool(kDYBottomTransparentKey));
         } else {
             NSString *key = DYCleanKeyForRow(row);
