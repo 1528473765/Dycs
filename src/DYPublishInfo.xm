@@ -8,6 +8,7 @@
 #import "DYShareParserSettings.h"
 #import "DYShareLiveInfoSettings.h"
 #import "DY778Enhancements.h"
+#import "DYEnhancements.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -389,7 +390,7 @@ static NSString *RegionText(id model) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 2 : 13;
+    return section == 0 ? 3 : 13;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return section == 0 ? @"分类导航" : @"播放页信息";
@@ -398,10 +399,11 @@ static NSString *RegionText(id model) {
     if (indexPath.section == 0) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DYPINavigationCell"];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"DYPINavigationCell"];
-        cell.textLabel.text = indexPath.row == 0 ? @"作品解析" : @"直播信息";
+        cell.textLabel.text = indexPath.row == 0 ? @"作品解析" : indexPath.row == 1 ? @"直播信息" : @"功能增强";
         cell.detailTextLabel.text = indexPath.row == 0
             ? @"分享按钮排序、作品下载与弹窗外观"
-            : @"直播卡片在线人数、开播时长与浮层样式";
+            : indexPath.row == 1 ? @"直播卡片在线人数、开播时长与浮层样式"
+                               : @"视频全屏、进度条常显、只显示已播与视频时长";
         cell.accessoryView = nil;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -490,7 +492,8 @@ static NSString *RegionText(id model) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 0) {
-        UIViewController *page = indexPath.row == 0 ? DYCreateShareParserSettingsController() : DYCreateLiveInfoSettingsController();
+        UIViewController *page = indexPath.row == 0 ? DYCreateShareParserSettingsController()
+            : indexPath.row == 1 ? DYCreateLiveInfoSettingsController() : DYCreateEnhancementsSettingsController();
         if (self.navigationController) [self.navigationController pushViewController:page animated:YES];
         else [self presentViewController:page animated:YES completion:nil];
         return;

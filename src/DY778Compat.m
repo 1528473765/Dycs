@@ -39,7 +39,9 @@ NSDictionary *DY778DefaultValues(void) {
         @"liveInfo.backgroundColor": @"#000000", @"liveInfo.opacity": @.64, @"liveInfo.fontSize": @13,
         @"liveInfo.cardAppearance": @{@"alignment": @"center", @"order": @"viewersFirst", @"scale": @1.0, @"style": @"capsule"},
         @"liveInfo.clockAppearance": @{},
-        @"liveEntries.collect": @NO, @"liveEntries.collectDuration": @NO, @"liveEntries.snapToEdge": @YES, @"liveEntries.opacity": @.55
+        @"liveEntries.collect": @NO, @"liveEntries.collectDuration": @NO, @"liveEntries.snapToEdge": @YES, @"liveEntries.opacity": @.55,
+        @"enhance.videoFullscreen": @NO, @"enhance.progressAlwaysVisible": @NO,
+        @"enhance.progressPlayedOnly": @NO, @"enhance.progressTimeStyle": @0
     };
 }
 

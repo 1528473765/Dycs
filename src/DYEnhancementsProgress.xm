@@ -1,0 +1,479 @@
+// 进度条增强（移植自 DYKiller）：常显、只显示已播段、在进度条旁显示已播与总时长。
+#import "DYEnhancementsInternal.h"
+#import "DYEnhancementsDouyin.h"
+#import <objc/runtime.h>
+#import <math.h>
+
+static NSHashTable<AWEDProgressStateChangeContainer *> *gDYEnhProgressStates;
+static NSHashTable<AWEFeedProgressSlider *> *gDYEnhSliders;
+
+void DYEnhanceProgressAlwaysVisibleRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressAlwaysVisibleRefresh(); });
+        return;
+    }
+    for (AWEDProgressStateChangeContainer *state in gDYEnhProgressStates.allObjects) {
+        if ([state respondsToSelector:@selector(reapplyCurrentStateAppearance)])
+            [state reapplyCurrentStateAppearance];
+    }
+}
+static void DYEnhApplyPlayedOnly(AWEFeedProgressSlider *slider) {
+    UIView *track = [slider respondsToSelector:@selector(sliderRightView)] ? slider.sliderRightView : nil;
+    DYEnhanceFade(track, DYEnhanceProgressPlayedOnlyOn() ? 0.0 : 1.0, CGSizeZero);
+}
+void DYEnhanceProgressPlayedOnlyRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressPlayedOnlyRefresh(); });
+        return;
+    }
+    for (AWEFeedProgressSlider *slider in gDYEnhSliders.allObjects) DYEnhApplyPlayedOnly(slider);
+}
+
+#pragma mark - 视频时长读数
+
+typedef NS_ENUM(NSInteger, DYEnhTimeStyle) {
+    DYEnhTimeStyleOff = 0,
+    DYEnhTimeStyleInline = 1,
+    DYEnhTimeStyleTrailingAbove = 2,
+    DYEnhTimeStyleTrailingBelow = 3,
+    DYEnhTimeStyleSplitAbove = 4,
+    DYEnhTimeStyleSplitBelow = 5,
+};
+static const CGFloat DYEnhTimeAboveGap = 7;
+static const CGFloat DYEnhTimeBelowGap = 4;
+static const CGFloat DYEnhTimeInlineGap = 8;
+static const CGFloat DYEnhTimeInlineCenter = 1;
+static const long long DYEnhProgressStateWakeup = 2;
+static const void *DYEnhTimeViewKey = &DYEnhTimeViewKey;
+static const void *DYEnhTimeAppliedInsetKey = &DYEnhTimeAppliedInsetKey;
+static const void *DYEnhTimeRequestedInsetKey = &DYEnhTimeRequestedInsetKey;
+static const void *DYEnhTimeKnownTotalKey = &DYEnhTimeKnownTotalKey;
+static NSHashTable<UIView *> *gDYEnhTimeContainers;
+
+static DYEnhTimeStyle DYEnhTimeCurrentStyle(void) {
+    NSInteger value = DYEnhanceProgressTimeStyle();
+    return value > 0 && value <= 5 ? (DYEnhTimeStyle)value : DYEnhTimeStyleOff;
+}
+static BOOL DYEnhTimeStyleAbove(DYEnhTimeStyle style) {
+    return style == DYEnhTimeStyleTrailingAbove || style == DYEnhTimeStyleSplitAbove;
+}
+static BOOL DYEnhTimeStyleSplit(DYEnhTimeStyle style) {
+    return style == DYEnhTimeStyleSplitAbove || style == DYEnhTimeStyleSplitBelow || style == DYEnhTimeStyleInline;
+}
+static NSString *DYEnhTimeText(NSInteger seconds) {
+    NSInteger h = seconds / 3600, m = seconds % 3600 / 60, s = seconds % 60;
+    return h > 0 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)h, (long)m, (long)s]
+                 : [NSString stringWithFormat:@"%ld:%02ld", (long)m, (long)s];
+}
+static NSString *DYEnhTimeTextMatching(NSInteger seconds, NSInteger total) {
+    NSInteger h = seconds / 3600, m = seconds % 3600 / 60, s = seconds % 60;
+    NSInteger totalHours = total / 3600, totalMinutes = total % 3600 / 60;
+    if (totalHours > 0) {
+        int digits = (int)[NSString stringWithFormat:@"%ld", (long)totalHours].length;
+        return [NSString stringWithFormat:@"%0*ld:%02ld:%02ld", digits, (long)h, (long)m, (long)s];
+    }
+    return [NSString stringWithFormat:@"%0*ld:%02ld", totalMinutes >= 10 ? 2 : 1, (long)m, (long)s];
+}
+static UIFont *DYEnhTimeFont(void) {
+    static UIFont *font;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold]; });
+    return font;
+}
+static NSAttributedString *DYEnhTimeRun(NSString *text, CGFloat white) {
+    static NSShadow *shadow;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        shadow = [NSShadow new];
+        shadow.shadowColor = [UIColor colorWithWhite:0 alpha:0.4];
+        shadow.shadowOffset = CGSizeMake(0, 0.5);
+        shadow.shadowBlurRadius = 2;
+    });
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: DYEnhTimeFont(),
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:white],
+        NSShadowAttributeName: shadow,
+    }];
+}
+static CGFloat DYEnhTimeInlineInset(NSInteger total) {
+    static CGFloat cache[32];
+    NSString *text = DYEnhTimeText(MAX(total, 0));
+    NSUInteger length = MIN(text.length, (NSUInteger)31);
+    if (cache[length] <= 0) {
+        CGFloat width = [text sizeWithAttributes:@{ NSFontAttributeName: DYEnhTimeFont() }].width;
+        cache[length] = ceil(width) + DYEnhTimeInlineGap;
+    }
+    return cache[length];
+}
+static AWEFeedProgressSlider *DYEnhTimeSliderIn(UIView *container) {
+    Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
+    for (UIView *subview in container.subviews) {
+        if ([subview isKindOfClass:sliderClass]) return (AWEFeedProgressSlider *)subview;
+    }
+    return nil;
+}
+static AWEDProgressCoreContainer *DYEnhTimeCore(AWEFeedProgressSlider *slider) {
+    id delegate = slider.progressSliderDelegate;
+    return [delegate isKindOfClass:NSClassFromString(@"AWEDProgressCoreContainer")] ? delegate : nil;
+}
+static AWEArchEventDataController *DYEnhTimeEDC(AWEDProgressCoreContainer *core) {
+    return [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+}
+static NSInteger DYEnhTimeTotal(AWEDProgressCoreContainer *core, double playerDuration) {
+    double ms = [core videoDuration];
+    return (NSInteger)floor(ms > 0 ? ms / 1000.0 : playerDuration);
+}
+static NSInteger DYEnhTimeTotalOfEDC(AWEArchEventDataController *edc) {
+    Class dataIDs = NSClassFromString(@"AWEDProgressCoreDataID");
+    if ([dataIDs respondsToSelector:@selector(progressStatusVideoDuration)] && [edc respondsToSelector:@selector(sharedDataOfID:)]) {
+        id duration = [edc sharedDataOfID:[dataIDs progressStatusVideoDuration]];
+        double ms = [duration respondsToSelector:@selector(doubleValue)] ? [duration doubleValue] : 0;
+        if (ms > 0) return (NSInteger)floor(ms / 1000.0);
+    }
+    return [objc_getAssociatedObject(edc, DYEnhTimeKnownTotalKey) integerValue];
+}
+
+#pragma mark - iPad 原生约束让位
+
+@interface DYEnhPadInsets : NSObject
+@property (nonatomic, weak) NSLayoutConstraint *left;
+@property (nonatomic, weak) NSLayoutConstraint *right;
+@property (nonatomic) CGFloat baseLeft, baseRight, lastLeft, lastRight, inset;
+@end
+@implementation DYEnhPadInsets
+@end
+static char kDYEnhPadInsetsKey;
+static BOOL DYEnhTimeEqual(CGFloat a, CGFloat b) { return fabs(a - b) < 0.001; }
+static void DYEnhPadRestore(DYEnhPadInsets *state) {
+    if (state.left && DYEnhTimeEqual(state.left.constant, state.lastLeft)) state.left.constant = state.baseLeft;
+    if (state.right && DYEnhTimeEqual(state.right.constant, state.lastRight)) state.right.constant = state.baseRight;
+}
+static BOOL DYEnhPadSync(UIView *slider, CGFloat inset, BOOL wakeup) {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad || !slider) return NO;
+    DYEnhPadInsets *state = objc_getAssociatedObject(slider, &kDYEnhPadInsetsKey);
+    NSLayoutConstraint *left = nil, *right = nil;
+    UIView *parent = slider.superview;
+    if (!slider.translatesAutoresizingMaskIntoConstraints) {
+        for (NSLayoutConstraint *c in parent.constraints) {
+            if (!c.active || c.firstItem != slider || c.secondItem != parent || c.relation != NSLayoutRelationEqual
+                || c.multiplier != 1 || c.firstAttribute != c.secondAttribute) continue;
+            if (c.firstAttribute == NSLayoutAttributeLeft) left = c;
+            if (c.firstAttribute == NSLayoutAttributeRight) right = c;
+        }
+    }
+    if (state && (state.left != left || state.right != right || inset <= 0)) {
+        DYEnhPadRestore(state);
+        objc_setAssociatedObject(slider, &kDYEnhPadInsetsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        state = nil;
+    }
+    if (!left || !right) return NO;
+    if (inset <= 0) return YES;
+    if (wakeup && (!state || !DYEnhTimeEqual(state.inset, inset))) return YES;
+    if (!state) {
+        state = [DYEnhPadInsets new];
+        state.left = left; state.right = right;
+        state.baseLeft = state.lastLeft = left.constant;
+        state.baseRight = state.lastRight = right.constant;
+        objc_setAssociatedObject(slider, &kDYEnhPadInsetsKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!DYEnhTimeEqual(left.constant, state.lastLeft)) state.baseLeft = left.constant;
+    if (!DYEnhTimeEqual(right.constant, state.lastRight)) state.baseRight = right.constant;
+    state.lastLeft = state.baseLeft + inset;
+    state.lastRight = state.baseRight - inset;
+    state.inset = inset;
+    if (!DYEnhTimeEqual(left.constant, state.lastLeft)) left.constant = state.lastLeft;
+    if (!DYEnhTimeEqual(right.constant, state.lastRight)) right.constant = state.lastRight;
+    return YES;
+}
+
+#pragma mark - 读数视图
+
+static CGFloat DYEnhTimeMarginInset(AWEArchEventDataController *edc) {
+    if (!edc) return 0;
+    CGFloat inset = DYEnhTimeCurrentStyle() == DYEnhTimeStyleInline
+        ? DYEnhTimeInlineInset(DYEnhTimeTotalOfEDC(edc)) : 0;
+    objc_setAssociatedObject(edc, DYEnhTimeAppliedInsetKey, @(inset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return inset;
+}
+static void DYEnhTimeReapplyBar(AWEFeedProgressSlider *slider) {
+    __weak AWEFeedProgressSlider *weakSlider = slider;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEDProgressCoreContainer *core = DYEnhTimeCore(weakSlider);
+        AWEDProgressStateChangeContainer *state = [core respondsToSelector:@selector(stateChangeContainer)]
+            ? [core stateChangeContainer] : nil;
+        if ([state respondsToSelector:@selector(reapplyCurrentStateAppearance)]) [state reapplyCurrentStateAppearance];
+        AWEDProgressChapterContainer *chapter = [core respondsToSelector:@selector(chapterContainer)]
+            ? [core chapterContainer] : nil;
+        if ([chapter respondsToSelector:@selector(progressTimingViewDidLayoutSubviews)])
+            [chapter progressTimingViewDidLayoutSubviews];
+    });
+}
+static void DYEnhTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desired, BOOL wakeup) {
+    if (DYEnhPadSync(slider, desired, wakeup)) return;
+    AWEArchEventDataController *edc = DYEnhTimeEDC(DYEnhTimeCore(slider));
+    if (!edc) return;
+    CGFloat applied = [objc_getAssociatedObject(edc, DYEnhTimeAppliedInsetKey) doubleValue];
+    if (applied == desired) {
+        objc_setAssociatedObject(edc, DYEnhTimeRequestedInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    NSNumber *requested = objc_getAssociatedObject(edc, DYEnhTimeRequestedInsetKey);
+    if (wakeup || (requested && requested.doubleValue == desired)) return;
+    objc_setAssociatedObject(edc, DYEnhTimeRequestedInsetKey, @(desired), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DYEnhTimeReapplyBar(slider);
+}
+
+@interface DYEnhTimeView : UIView
+@property (nonatomic, weak) AWEFeedProgressSlider *slider;
+@property (nonatomic, readonly) NSInteger elapsed;
+@property (nonatomic, readonly) NSInteger total;
+@property (nonatomic) BOOL wakeup;
+@property (nonatomic, readonly) BOOL inlineFits;
+@property (nonatomic, readonly) UILabel *leadingLabel;
+@property (nonatomic, readonly) UILabel *trailingLabel;
+- (void)setElapsed:(NSInteger)elapsed total:(NSInteger)total;
+- (void)syncVisibility;
+- (void)refresh;
+- (void)layoutLabels;
+@end
+@implementation DYEnhTimeView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.accessibilityElementsHidden = YES;
+        _leadingLabel = [UILabel new];
+        _trailingLabel = [UILabel new];
+        [self addSubview:_leadingLabel];
+        [self addSubview:_trailingLabel];
+    }
+    return self;
+}
+- (void)setElapsed:(NSInteger)elapsed total:(NSInteger)total {
+    if (elapsed == _elapsed && total == _total) return;
+    if (total != _total) {
+        AWEArchEventDataController *edc = DYEnhTimeEDC(DYEnhTimeCore(self.slider));
+        if (edc) objc_setAssociatedObject(edc, DYEnhTimeKnownTotalKey, @(total), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    _elapsed = elapsed;
+    _total = total;
+    [self refresh];
+}
+- (void)setWakeup:(BOOL)wakeup {
+    if (wakeup == _wakeup) return;
+    _wakeup = wakeup;
+    [self syncVisibility];
+    [UIView transitionWithView:self duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ [self refresh]; } completion:nil];
+}
+- (void)syncVisibility {
+    AWEFeedProgressSlider *slider = self.slider;
+    if (!slider) return;
+    BOOL stableTransparent = !_wakeup && [DYEnhTimeCore(slider) shouldTransparentProgressSliderOnStableState];
+    self.alpha = stableTransparent ? 1 : slider.alpha;
+    self.hidden = slider.hidden;
+}
+- (CGFloat)pixelAligned:(CGFloat)value {
+    CGFloat scale = MAX(self.traitCollection.displayScale, 1);
+    return round(value * scale) / scale;
+}
+- (void)refresh {
+    AWEFeedProgressSlider *slider = self.slider;
+    DYEnhTimeStyle style = DYEnhTimeCurrentStyle();
+    if (!slider || style == DYEnhTimeStyleOff) return;
+    NSInteger shownElapsed = _total > 0 ? MIN(_elapsed, _total) : _elapsed;
+    NSString *elapsed = style == DYEnhTimeStyleInline ? DYEnhTimeTextMatching(shownElapsed, _total) : DYEnhTimeText(shownElapsed);
+    NSString *total = DYEnhTimeText(_total);
+    CGFloat elapsedWhite = _wakeup ? 1.0 : 0.92, totalWhite = _wakeup ? 0.72 : 0.55;
+    BOOL split = DYEnhTimeStyleSplit(style);
+    if (split) {
+        _leadingLabel.attributedText = DYEnhTimeRun(elapsed, elapsedWhite);
+        _trailingLabel.attributedText = DYEnhTimeRun(total, totalWhite);
+    } else {
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
+        [text appendAttributedString:DYEnhTimeRun(elapsed, elapsedWhite)];
+        [text appendAttributedString:DYEnhTimeRun(@" / ", 0.35)];
+        [text appendAttributedString:DYEnhTimeRun(total, totalWhite)];
+        _trailingLabel.attributedText = text;
+    }
+    _leadingLabel.hidden = !split;
+    CGFloat desired = style == DYEnhTimeStyleInline ? DYEnhTimeInlineInset(_total) : 0;
+    DYEnhTimeSyncMargin(slider, desired, _wakeup);
+    [self layoutLabels];
+}
+- (void)layoutLabels {
+    AWEFeedProgressSlider *slider = self.slider;
+    DYEnhTimeStyle style = DYEnhTimeCurrentStyle();
+    if (!slider || style == DYEnhTimeStyleOff) return;
+    UIFont *font = DYEnhTimeFont();
+    CGRect bar = [self convertRect:slider.bounds fromView:slider];
+    BOOL split = DYEnhTimeStyleSplit(style);
+    CGFloat trailingWidth = ceil([_trailingLabel sizeThatFits:CGSizeZero].width);
+    CGFloat leadingWidth = split ? ceil([_leadingLabel sizeThatFits:CGSizeZero].width) : 0;
+    _inlineFits = style == DYEnhTimeStyleInline
+        && CGRectGetMinX(bar) - DYEnhTimeInlineGap - leadingWidth >= -0.5
+        && CGRectGetMaxX(bar) + DYEnhTimeInlineGap + trailingWidth <= CGRectGetWidth(self.bounds) + 0.5;
+    CGFloat baseline;
+    if (_inlineFits) baseline = CGRectGetMaxY(bar) - DYEnhTimeInlineCenter + font.capHeight / 2;
+    else if (DYEnhTimeStyleAbove(style)) baseline = CGRectGetMaxY(bar) - DYEnhTimeAboveGap;
+    else baseline = CGRectGetMaxY(bar) + DYEnhTimeBelowGap + font.capHeight;
+    CGFloat top = [self pixelAligned:baseline - font.ascender];
+    CGFloat height = ceil(font.lineHeight);
+    CGFloat trailingX = _inlineFits ? CGRectGetMaxX(bar) + DYEnhTimeInlineGap : CGRectGetMaxX(bar) - trailingWidth;
+    _trailingLabel.frame = CGRectMake([self pixelAligned:trailingX], top, trailingWidth, height);
+    if (split) {
+        CGFloat leadingX = _inlineFits ? CGRectGetMinX(bar) - DYEnhTimeInlineGap - leadingWidth : CGRectGetMinX(bar);
+        _leadingLabel.frame = CGRectMake([self pixelAligned:leadingX], top, leadingWidth, height);
+    }
+}
+@end
+static DYEnhTimeView *DYEnhTimeViewOf(UIView *container) {
+    return container ? objc_getAssociatedObject(container, DYEnhTimeViewKey) : nil;
+}
+static void DYEnhTimeSync(UIView *container) {
+    DYEnhTimeView *view = DYEnhTimeViewOf(container);
+    AWEFeedProgressSlider *slider = DYEnhTimeCurrentStyle() != DYEnhTimeStyleOff ? DYEnhTimeSliderIn(container) : nil;
+    if (!slider) {
+        if (!view) return;
+        [view removeFromSuperview];
+        objc_setAssociatedObject(container, DYEnhTimeViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (view.slider) DYEnhTimeSyncMargin(view.slider, 0, view.wakeup);
+        return;
+    }
+    if (!view) {
+        view = [[DYEnhTimeView alloc] initWithFrame:container.bounds];
+        objc_setAssociatedObject(container, DYEnhTimeViewKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [container addSubview:view];
+        view.slider = slider;
+        AWEDProgressCoreContainer *core = DYEnhTimeCore(slider);
+        [view setElapsed:(NSInteger)floor([core lastProgressDuration]) total:DYEnhTimeTotal(core, 0)];
+    }
+    view.slider = slider;
+    view.frame = container.bounds;
+    [view syncVisibility];
+    [view refresh];
+}
+void DYEnhanceProgressTimeLayoutContainer(UIView *container) {
+    if (!gDYEnhTimeContainers) gDYEnhTimeContainers = [NSHashTable weakObjectsHashTable];
+    [gDYEnhTimeContainers addObject:container];
+    DYEnhTimeSync(container);
+}
+void DYEnhanceProgressTimeRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressTimeRefresh(); });
+        return;
+    }
+    for (UIView *container in gDYEnhTimeContainers.allObjects) DYEnhTimeSync(container);
+}
+
+#pragma mark - Hooks
+
+%group DYEnhProgressAlwaysHooks
+%hook AWEDProgressHidePluginContainer
+- (BOOL)shouldTransparentProgressSliderOnStableState {
+    if (DYEnhanceProgressAlwaysVisibleOn()) return NO;
+    return %orig;
+}
+%end
+%end
+
+%group DYEnhProgressStateHook
+%hook AWEDProgressStateChangeContainer
+- (BOOL)shouldTransparentProgressSliderOnStableState {
+    if (!gDYEnhProgressStates) gDYEnhProgressStates = [NSHashTable weakObjectsHashTable];
+    [gDYEnhProgressStates addObject:self];
+    return %orig;
+}
+%end
+%end
+
+%group DYEnhProgressSliderHook
+%hook AWEFeedProgressSlider
+- (void)layoutSubviews {
+    %orig;
+    if (!gDYEnhSliders) gDYEnhSliders = [NSHashTable weakObjectsHashTable];
+    [gDYEnhSliders addObject:self];
+    DYEnhApplyPlayedOnly(self);
+}
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    [DYEnhTimeViewOf(self.superview) layoutLabels];
+}
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    [DYEnhTimeViewOf(self.superview) syncVisibility];
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    [DYEnhTimeViewOf(self.superview) syncVisibility];
+}
+- (void)setValue:(float)value {
+    %orig;
+    if (value != 0) return;
+    DYEnhTimeView *view = DYEnhTimeViewOf(self.superview);
+    if (view) [view setElapsed:0 total:DYEnhTimeTotal(DYEnhTimeCore(self), 0)];
+}
+%end
+%end
+
+%group DYEnhProgressCoreHook
+%hook AWEDProgressCoreContainer
+- (void)updateProgressSliderWithTime:(double)time totalDuration:(double)duration {
+    %orig;
+    [DYEnhTimeViewOf(self.progressSlider.superview) setElapsed:(NSInteger)floor(time) total:DYEnhTimeTotal(self, duration)];
+}
+- (void)setProgressState:(long long)state {
+    %orig;
+    DYEnhTimeView *view = DYEnhTimeViewOf(self.progressSlider.superview);
+    view.wakeup = state == DYEnhProgressStateWakeup;
+}
+%end
+%end
+
+%group DYEnhProgressStrategyHook
+%hook AWEDProgressLayoutFeedStrategy
+- (double)progressSliderLeftRightArea {
+    double area = %orig;
+    return area + DYEnhTimeMarginInset([self respondsToSelector:@selector(edc)] ? [self edc] : nil);
+}
+%end
+%end
+
+%group DYEnhProgressChapterHook
+%hook AWEDProgressChapterContainer
+- (BOOL)shouldFollowSliderWidthForChapterPoints {
+    return DYEnhTimeCurrentStyle() == DYEnhTimeStyleInline || %orig;
+}
+- (double)progressWidth {
+    DYEnhPadInsets *state = objc_getAssociatedObject([self progressSlider], &kDYEnhPadInsetsKey);
+    if (state.left && state.right && state.left.active && state.right.active) {
+        UIView *slider = (UIView *)[self progressSlider];
+        CGFloat width = MAX(0, CGRectGetWidth(slider.superview.bounds) - state.left.constant + state.right.constant);
+        if (width > 0) return width;
+    }
+    return %orig;
+}
+%end
+%end
+
+%group DYEnhProgressContainerHook
+%hook AWEDPlayerProgressContainerView
+- (void)layoutSubviews {
+    %orig;
+    DYEnhancePlaybackOverlayLayoutProgress(self);
+    DYEnhanceProgressUnderlineLayoutPureContainer(self);
+    DYEnhanceProgressTimeLayoutContainer(self);
+}
+%end
+%end
+
+%ctor {
+    gDYEnhProgressStates = [NSHashTable weakObjectsHashTable];
+    gDYEnhSliders = [NSHashTable weakObjectsHashTable];
+    if (NSClassFromString(@"AWEDProgressHidePluginContainer")) %init(DYEnhProgressAlwaysHooks);
+    if (NSClassFromString(@"AWEDProgressStateChangeContainer")) %init(DYEnhProgressStateHook);
+    if (NSClassFromString(@"AWEFeedProgressSlider")) %init(DYEnhProgressSliderHook);
+    if (NSClassFromString(@"AWEDProgressCoreContainer")) %init(DYEnhProgressCoreHook);
+    if (NSClassFromString(@"AWEDProgressLayoutFeedStrategy")) %init(DYEnhProgressStrategyHook);
+    if (NSClassFromString(@"AWEDProgressChapterContainer")) %init(DYEnhProgressChapterHook);
+    if (NSClassFromString(@"AWEDPlayerProgressContainerView")) %init(DYEnhProgressContainerHook);
+}
