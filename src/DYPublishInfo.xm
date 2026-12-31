@@ -9,6 +9,7 @@
 #import "DYShareLiveInfoSettings.h"
 #import "DY778Enhancements.h"
 #import "DYEnhancements.h"
+#import "DYNativeSettings.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -567,20 +568,193 @@ static NSString *RegionText(id model) {
 }
 @end
 
+static char kDYPIColorBridgeKey;
+
+@interface DYPIColorPickerBridge : NSObject <UIColorPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, copy) void (^onFinish)(NSString *hex);
+@property (nonatomic) BOOL finished;
+@end
+
+@implementation DYPIColorPickerBridge
+- (void)finishWithPicker:(UIColorPickerViewController *)picker {
+    if (self.finished) return;
+    self.finished = YES;
+    if (self.onFinish) self.onFinish(DYPIHexFromColor(picker.selectedColor));
+}
+- (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)viewController {
+    [self finishWithPicker:viewController];
+}
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    UIViewController *controller = presentationController.presentedViewController;
+    if (![controller isKindOfClass:UIColorPickerViewController.class]) return;
+    [self finishWithPicker:(UIColorPickerViewController *)controller];
+}
+@end
+
+static void DYPIOpenColorPicker(UIViewController *presenter, NSString *title, NSString *currentHex, void (^onFinish)(NSString *hex)) {
+    if (!presenter) return;
+    UIColorPickerViewController *picker = [UIColorPickerViewController new];
+    DYPIColorPickerBridge *bridge = [DYPIColorPickerBridge new];
+    bridge.onFinish = onFinish;
+    picker.delegate = bridge;
+    picker.supportsAlpha = NO;
+    picker.title = title;
+    picker.selectedColor = DYPIColorFromHex(currentHex) ?: UIColor.labelColor;
+    if (@available(iOS 13.0, *)) picker.overrideUserInterfaceStyle = DYNativeSettingsThemeStyle();
+    objc_setAssociatedObject(picker, &kDYPIColorBridgeKey, bridge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [presenter presentViewController:picker animated:YES completion:^{
+        picker.presentationController.delegate = bridge;
+    }];
+}
+
+static void DYPIShowNumberEditor(UIViewController *presenter, AWESettingItemModel *item, BOOL isFont) {
+    if (!presenter || !item) return;
+    double limit = isFont ? 5.0 : 15.0;
+    NSString *key = isFont ? kFontSizeOffset : kBadgeVerticalOffset;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:isFont ? @"字体大小调节" : @"图标垂直偏移"
+        message:[NSString stringWithFormat:@"输入 pt 数值，范围 %+.0f ~ %+.0f%@", -limit, limit, isFont ? @"，正数放大、负数缩小" : @"，正数上移、负数下移"]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        textField.text = [NSString stringWithFormat:@"%.1f", DYPIDoublePref(key, isFont ? 0.5 : 0)];
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak AWESettingItemModel *weakItem = item;
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        double value = alert.textFields.firstObject.text.doubleValue;
+        value = MAX(-limit, MIN(limit, value));
+        DYPIWriteDoublePref(key, value);
+        weakItem.detail = [NSString stringWithFormat:@"%+.1fpt", value];
+        DYNativeSettingsRefreshPage(presenter);
+    }]];
+    alert.overrideUserInterfaceStyle = DYNativeSettingsThemeStyle();
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+static void DYPIConfirmResetColor(UIViewController *presenter, AWESettingItemModel *item, BOOL badge) {
+    if (!presenter || !item) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:badge ? @"恢复默认图标颜色？" : @"恢复默认文本颜色？"
+        message:badge ? @"将清除自定义图标颜色。" : @"将清除自定义颜色，恢复抖音原本的文字颜色。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak AWESettingItemModel *weakItem = item;
+    [alert addAction:[UIAlertAction actionWithTitle:@"恢复默认" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        DYPIWriteColor(badge ? kBadgeColor : kTextColor, nil);
+        weakItem.detail = @"默认";
+        DYNativeSettingsRefreshPage(presenter);
+    }]];
+    alert.overrideUserInterfaceStyle = DYNativeSettingsThemeStyle();
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 static UIViewController *DYPICreateSettingsController(UIViewController *hostController) {
-    // Our own table page, pushed onto Douyin's navigation stack so opening
-    // and closing use Douyin's native push/pop animation (like DYKiller).
-    // Return the page itself: pushing a UINavigationController onto
-    // Douyin's navigation controller is unsupported.
-    DYPISettingsViewController *page = [[DYPISettingsViewController alloc] initWithHostController:hostController];
-    // Preload and lay out before the push so the first frame is already
-    // themed and sized; navigationItem styling does not need a nav yet.
+    NSMutableArray *sections = [NSMutableArray array];
+
+    NSMutableArray *navItems = [NSMutableArray array];
+    id parserEntry = DYNativeSettingsMakeAction(@"dypi.parser", @"作品解析", @"", ^(UIViewController *presenter) {
+        UIViewController *page = DYCreateShareParserSettingsController();
+        if (!page) return;
+        if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+        else [presenter presentViewController:page animated:YES completion:nil];
+    });
+    id liveEntry = DYNativeSettingsMakeAction(@"dypi.live", @"直播信息", @"", ^(UIViewController *presenter) {
+        UIViewController *page = DYCreateLiveInfoSettingsController();
+        if (!page) return;
+        if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+        else [presenter presentViewController:page animated:YES completion:nil];
+    });
+    id enhanceEntry = DYNativeSettingsMakeAction(@"dypi.enhance", @"功能增强", @"", ^(UIViewController *presenter) {
+        UIViewController *page = DYCreateEnhancementsSettingsController();
+        if (!page) return;
+        if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+        else [presenter presentViewController:page animated:YES completion:nil];
+    });
+    for (id entry in @[parserEntry ?: [NSNull null], liveEntry ?: [NSNull null], enhanceEntry ?: [NSNull null]]) {
+        if ([entry isKindOfClass:NSNull.class]) continue;
+        [navItems addObject:entry];
+    }
+    id navSection = DYNativeSettingsMakeSection(@"分类导航", nil, navItems);
+    if (navSection) [sections addObject:navSection];
+
+    NSMutableArray *infoItems = [NSMutableArray array];
+    NSArray<NSString *> *switchTitles = @[ @"显示具体发布时间", @"显示作品几天前发布", @"显示发布地区",
+                                           @"显示视频分辨率", @"显示视频帧率", @"图标颜色单独设置", @"原版配色" ];
+    NSArray<NSString *> *switchKeys = @[ kTime, kRelative, kRegion, kResolution, kFrameRate, kBadgeColorSeparate, kOriginalColorScheme ];
+    for (NSUInteger i = 0; i < switchTitles.count; i++) {
+        NSString *key = switchKeys[i];
+        BOOL on = Pref(key, i < 5);
+        id item = DYNativeSettingsMakeSwitch(key, switchTitles[i], on, ^(BOOL value) {
+            DYPIWritePref(key, value);
+        });
+        if (item) [infoItems addObject:item];
+    }
+
+    __weak AWESettingItemModel *weakTextColorItem = nil;
+    AWESettingItemModel *textColorItem = DYNativeSettingsMakeAction(@"修改文字颜色", @"修改文字颜色", DYPIStoredTextColor() ?: @"默认", ^(UIViewController *presenter) {
+        DYPIOpenColorPicker(presenter, @"修改文字颜色", DYPIStoredTextColor(), ^(NSString *hex) {
+            DYPIWriteColor(kTextColor, hex);
+            weakTextColorItem.detail = hex ?: @"默认";
+            DYNativeSettingsRefreshPage(presenter);
+        });
+    });
+    weakTextColorItem = textColorItem;
+    if (textColorItem) [infoItems addObject:textColorItem];
+
+    __weak AWESettingItemModel *weakResetTextItem = nil;
+    AWESettingItemModel *resetTextItem = DYNativeSettingsMakeAction(@"恢复默认文本颜色", @"恢复默认文本颜色", @"", ^(UIViewController *presenter) {
+        DYPIConfirmResetColor(presenter, weakResetTextItem, NO);
+    });
+    weakResetTextItem = resetTextItem;
+    if (resetTextItem) [infoItems addObject:resetTextItem];
+
+    __weak AWESettingItemModel *weakBadgeColorItem = nil;
+    AWESettingItemModel *badgeColorItem = DYNativeSettingsMakeAction(@"修改图标颜色", @"修改图标颜色", DYPIStoredColor(kBadgeColor) ?: @"默认", ^(UIViewController *presenter) {
+        DYPIOpenColorPicker(presenter, @"修改图标颜色", DYPIStoredColor(kBadgeColor), ^(NSString *hex) {
+            DYPIWriteColor(kBadgeColor, hex);
+            weakBadgeColorItem.detail = hex ?: @"默认";
+            DYNativeSettingsRefreshPage(presenter);
+        });
+    });
+    weakBadgeColorItem = badgeColorItem;
+    if (badgeColorItem) [infoItems addObject:badgeColorItem];
+
+    __weak AWESettingItemModel *weakResetBadgeItem = nil;
+    AWESettingItemModel *resetBadgeItem = DYNativeSettingsMakeAction(@"恢复默认图标颜色", @"恢复默认图标颜色", @"", ^(UIViewController *presenter) {
+        DYPIConfirmResetColor(presenter, weakResetBadgeItem, YES);
+    });
+    weakResetBadgeItem = resetBadgeItem;
+    if (resetBadgeItem) [infoItems addObject:resetBadgeItem];
+
+    __weak AWESettingItemModel *weakOffsetItem = nil;
+    AWESettingItemModel *offsetItem = DYNativeSettingsMakeAction(@"图标垂直偏移", @"图标垂直偏移",
+        [NSString stringWithFormat:@"%+.1fpt", DYPIDoublePref(kBadgeVerticalOffset, 0)], ^(UIViewController *presenter) {
+        DYPIShowNumberEditor(presenter, weakOffsetItem, NO);
+    });
+    weakOffsetItem = offsetItem;
+    if (offsetItem) [infoItems addObject:offsetItem];
+
+    __weak AWESettingItemModel *weakFontItem = nil;
+    AWESettingItemModel *fontItem = DYNativeSettingsMakeAction(@"字体大小调节", @"字体大小调节",
+        [NSString stringWithFormat:@"%+.1fpt", DYPIDoublePref(kFontSizeOffset, 0.5)], ^(UIViewController *presenter) {
+        DYPIShowNumberEditor(presenter, weakFontItem, YES);
+    });
+    weakFontItem = fontItem;
+    if (fontItem) [infoItems addObject:fontItem];
+
+    id infoSection = DYNativeSettingsMakeSection(@"播放页信息", nil, infoItems);
+    if (infoSection) [sections addObject:infoSection];
+
+    UIViewController *page = DYNativeSettingsPageFromSections(@"抖音DIY", sections);
+    if (page) return page;
+
+    // Fallback for Douyin versions where the native settings classes are absent.
+    DYPISettingsViewController *fallback = [[DYPISettingsViewController alloc] initWithHostController:hostController];
     CGRect hostBounds = hostController.viewIfLoaded.bounds;
-    if (!CGRectIsEmpty(hostBounds)) page.view.frame = hostBounds;
-    [page loadViewIfNeeded];
-    [page dypi_updateAppearance];
-    [page.view layoutIfNeeded];
-    return page;
+    if (!CGRectIsEmpty(hostBounds)) fallback.view.frame = hostBounds;
+    [fallback loadViewIfNeeded];
+    [fallback dypi_updateAppearance];
+    [fallback.view layoutIfNeeded];
+    return fallback;
 }
 
 @interface AWEPlayInteractionTimestampElement : NSObject

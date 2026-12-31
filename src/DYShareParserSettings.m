@@ -2,6 +2,7 @@
 #import "DYShareParserSettings.h"
 #import "DY778Core.h"
 #import "DY778ShareParser.h"
+#import "DYNativeSettings.h"
 #import <objc/message.h>
 
 @interface DYShareParserSettingsController : UITableViewController
@@ -403,5 +404,14 @@
 @end
 
 UIViewController *DYCreateShareParserSettingsController(void) {
-    return [DYShareParserSettingsController new];
+    DYShareParserSettingsController *definition = [DYShareParserSettingsController new];
+    UIViewController *page = DYNativeSettingsCreatePage(@"作品解析", definition.sections, ^(NSString *key, UIViewController *presenter) {
+        if ([key isEqualToString:@"shareParser.hiddenTitles"]) {
+            UIViewController *editor = DY778ShareTextEditorController(key);
+            if (@available(iOS 13.0, *)) editor.overrideUserInterfaceStyle = DYNativeSettingsThemeStyle();
+            if (presenter.navigationController) [presenter.navigationController pushViewController:editor animated:YES];
+            else [presenter presentViewController:editor animated:YES completion:nil];
+        }
+    }, nil);
+    return page ?: [DYShareParserSettingsController new];
 }

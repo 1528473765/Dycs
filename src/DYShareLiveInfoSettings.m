@@ -4,6 +4,7 @@
 #import "DY778Enhancements.h"
 #import "DY778LiveAppearance.h"
 #import "DY778LiveClockStyle.h"
+#import "DYNativeSettings.h"
 #import <objc/message.h>
 
 @interface DYShareLiveInfoSettingsController : UITableViewController
@@ -269,4 +270,18 @@
 }
 @end
 
-UIViewController *DYCreateLiveInfoSettingsController(void) { return [DYShareLiveInfoSettingsController new]; }
+UIViewController *DYCreateLiveInfoSettingsController(void) {
+    DYShareLiveInfoSettingsController *definition = [DYShareLiveInfoSettingsController new];
+    UIViewController *page = DYNativeSettingsCreatePage(@"直播信息", definition.sections, ^(NSString *key, UIViewController *presenter) {
+        if ([key isEqualToString:@"liveCardAppearance"]) { DY778PresentLiveAppearanceEditor(presenter); }
+        else if ([key isEqualToString:@"resetLivePreviewPosition"]) {
+            DY778ResetLivePreviewPosition();
+            DY778SuccessToast(@"已恢复直播卡片位置");
+        } else if ([key isEqualToString:@"liveClockAppearance"]) { DY778PresentLiveClockStyle(presenter); }
+        else if ([key isEqualToString:@"resetLiveClockPosition"]) {
+            DY778ResetLiveClockPosition();
+            DY778SuccessToast(@"已恢复开播时长位置");
+        }
+    }, nil);
+    return page ?: [DYShareLiveInfoSettingsController new];
+}

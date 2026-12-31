@@ -12,7 +12,8 @@ DYPublishInfo_FILES = src/DYPublishInfo.xm src/DKPublishRegion.m src/DKPublishRe
 	src/DYShareLiveInfoSettings.m src/DY778LiveInfo.m src/DY778LiveAppearanceModel.m src/DY778LiveAppearance.m \
 	src/DY778LivePreviewModel.m src/DY778LivePreviewSession.m src/DY778LivePreview.m \
 	src/DY778LiveClockStyle.m src/DY778LiveClock.m src/DY778LiveBridge.m \
-	src/DYEnhancementsSettings.m src/DYEnhancementsSupport.m src/DYEnhancementsVideo.xm src/DYEnhancementsProgress.xm
+	src/DYEnhancementsSettings.m src/DYEnhancementsSupport.m src/DYEnhancementsVideo.xm src/DYEnhancementsProgress.xm \
+	src/DYNativeSettings.xm
 DYPublishInfo_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 DYPublishInfo_FRAMEWORKS = UIKit Foundation AVFoundation AudioToolbox CoreMedia Photos ImageIO UniformTypeIdentifiers QuartzCore CoreGraphics
 DYPublishInfo_LIBRARIES = substrate
