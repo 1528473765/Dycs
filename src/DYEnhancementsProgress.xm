@@ -1,6 +1,7 @@
 // 进度条增强（移植自 DYKiller）：常显、只显示已播段、在进度条旁显示已播与总时长。
 #import "DYEnhancementsInternal.h"
 #import "DYEnhancementsDouyin.h"
+#import "DYPlaybackClean.h"
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -452,6 +453,7 @@ void DYEnhanceProgressTimeRefresh(void) {
 %group DYEnhStackHook
 %hook AWEElementStackView
 - (void)layoutSubviews {
+    DYPlaybackCleanApplyStack(self);
     %orig;
     DYEnhApplyStackLift(self);
 }

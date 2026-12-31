@@ -1,5 +1,6 @@
 // 功能增强页：视频全屏、进度条常显、进度条只显示已播段与显示视频时长。
 #import "DYEnhancements.h"
+#import "DYPlaybackClean.h"
 #import "DYNativeSettings.h"
 #import "DY778Core.h"
 
@@ -18,6 +19,10 @@ NSInteger DYEnhanceProgressTimeStyle(void) {
 
 UIViewController *DYCreateEnhancementsSettingsController(void) {
     NSArray<NSDictionary *> *sections = @[
+        @{@"title": @"界面精简",
+          @"rows": @[
+              @{@"kind": @"action", @"title": @"播放页精简", @"key": @"enhance.playbackClean", @"detail": @""}
+          ]},
         @{@"title": @"视频播放",
           @"footer": @"视频全屏：首页、朋友页、好友聊天页、搜索页、用户作品页的竖屏视频统一铺满整屏，其他比例视频的背景延伸到下方，底栏背景随视频透明。",
           @"rows": @[
@@ -33,7 +38,14 @@ UIViewController *DYCreateEnhancementsSettingsController(void) {
                 @"values": @[@0, @1, @2, @3, @4, @5]}
           ]}
     ];
-    return DYNativeSettingsCreatePage(@"功能增强", sections, nil, ^(NSString *key) {
+    return DYNativeSettingsCreatePage(@"功能增强", sections, ^(NSString *key, UIViewController *presenter) {
+        if ([key isEqualToString:@"enhance.playbackClean"]) {
+            UIViewController *page = DYCreatePlaybackCleanSettingsController();
+            if (!page) return;
+            if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+            else [presenter presentViewController:page animated:YES completion:nil];
+        }
+    }, ^(NSString *key) {
         if ([key hasPrefix:@"enhance."]) DYEnhancementsRefresh();
     });
 }

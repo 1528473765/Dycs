@@ -55,6 +55,7 @@
 @property (nonatomic, strong, readonly) UIView *lineView;
 @property (nonatomic, strong, readonly) UIView *containerView;
 - (void)setItemModel:(id)model;
+- (void)updateSubviewsAfterLayout;
 @end
 
 @interface AWEUIThemeManager : NSObject
@@ -64,6 +65,7 @@
 static char kDYNSViewModelKey;
 static char kDYNSPageTitleKey;
 static char kDYNSOwnItemKey;
+static char kDYNSOwnTableKey;
 static __weak UIViewController *gDYNSActivePage = nil;
 static NSHashTable<UIViewController *> *gDYNSPages = nil;
 static BOOL gDYNSObserverInstalled = NO;
@@ -151,44 +153,27 @@ static AWESettingItemModel *DYNSBaseItem(NSString *identifier, NSString *title, 
     return item;
 }
 
-// 本插件的行不显示图标：隐藏图标并把标题左移到原图标位，分隔线同步左移。
+// 本插件的行不显示图标：隐藏图标并把标题左移一个图标位，分隔线同步左移。
 static void DYNSAdaptOwnCellLayout(AWESettingsTableViewCell *cell) {
-    if (!cell || ![cell isKindOfClass:NSClassFromString(@"AWESettingsTableViewCell")]) return;
-    AWESettingItemModel *item = [cell respondsToSelector:@selector(itemModel)] ? cell.itemModel : nil;
-    if (!item || !objc_getAssociatedObject(item, &kDYNSOwnItemKey)) return;
-    UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? cell.titleLabel : nil;
-    if (!title || !title.superview) return;
-    UIView *host = title.superview;
+    if (!cell) return;
+    UITableView *table = nil;
+    for (UIView *view = cell.superview; view; view = view.superview) {
+        if ([view isKindOfClass:UITableView.class]) { table = (UITableView *)view; break; }
+    }
+    if (!table || !objc_getAssociatedObject(table, &kDYNSOwnTableKey)) return;
     UIImageView *icon = [cell respondsToSelector:@selector(iconImageView)] ? cell.iconImageView : nil;
     if (icon) icon.hidden = YES;
-
-    CGRect titleFrame = title.frame;
-    CGFloat targetX = titleFrame.origin.x;
-    CGRect iconRect = icon ? [icon convertRect:icon.bounds toView:host] : CGRectZero;
-    if (icon && CGRectGetWidth(iconRect) > 0.5) targetX = CGRectGetMinX(iconRect);
-    else if (titleFrame.origin.x > 32.5) targetX = titleFrame.origin.x - 32.0;
-    if (targetX < 0) targetX = 0;
-    if (targetX >= titleFrame.origin.x - 0.5) return;
-
-    CGFloat maxX = CGRectGetMaxX(titleFrame);
-    CGFloat width = maxX - targetX;
-    UILabel *detail = [cell respondsToSelector:@selector(detailLabel)] ? cell.detailLabel : nil;
-    if (detail && !detail.hidden && detail.text.length > 0 && detail.superview) {
-        CGRect detailRect = [detail convertRect:detail.bounds toView:host];
-        if (CGRectGetWidth(detailRect) > 0.5) {
-            CGFloat limit = CGRectGetMinX(detailRect) - 8.0;
-            if (limit > targetX + 20.0 && limit < maxX) width = limit - targetX;
-        }
+    UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? cell.titleLabel : nil;
+    if (title) {
+        CGAffineTransform target = CGAffineTransformMakeTranslation(-32.0, 0);
+        if (!CGAffineTransformEqualToTransform(title.transform, target)) title.transform = target;
     }
-    title.frame = CGRectMake(targetX, titleFrame.origin.y, width, titleFrame.size.height);
-
     UIView *line = [cell respondsToSelector:@selector(lineView)] ? cell.lineView : nil;
-    if (line && line.superview == host && !line.hidden) {
+    if (line) {
         CGRect lineFrame = line.frame;
-        CGFloat delta = targetX - titleFrame.origin.x;
-        if (delta < 0 && lineFrame.origin.x > titleFrame.origin.x - 4.0) {
-            lineFrame.origin.x += delta;
-            lineFrame.size.width = MAX(0, lineFrame.size.width - delta);
+        if (lineFrame.origin.x > 32.5) {
+            lineFrame.origin.x -= 32.0;
+            lineFrame.size.width += 32.0;
             line.frame = lineFrame;
         }
     }
@@ -520,6 +505,13 @@ UIViewController *DYNativeSettingsCreatePage(NSString *title, NSArray<NSDictiona
     return orig;
 }
 - (void)viewWillAppear:(BOOL)animated {
+    if (objc_getAssociatedObject(self, &kDYNSViewModelKey)) {
+        gDYNSActivePage = self;
+        UITableView *table = [self respondsToSelector:@selector(tableView)] ? self.tableView : nil;
+        if ([table isKindOfClass:UITableView.class]) {
+            objc_setAssociatedObject(table, &kDYNSOwnTableKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     %orig;
     if (!objc_getAssociatedObject(self, &kDYNSViewModelKey)) return;
     gDYNSActivePage = self;
@@ -529,6 +521,15 @@ UIViewController *DYNativeSettingsCreatePage(NSString *title, NSArray<NSDictiona
         DYNSSetTitle(self, pageTitle);
     });
 }
+- (void)viewDidLayoutSubviews {
+    if (objc_getAssociatedObject(self, &kDYNSViewModelKey)) {
+        UITableView *table = [self respondsToSelector:@selector(tableView)] ? self.tableView : nil;
+        if ([table isKindOfClass:UITableView.class]) {
+            objc_setAssociatedObject(table, &kDYNSOwnTableKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    %orig;
+}
 %end
 
 %hook AWESettingsTableViewCell
@@ -537,6 +538,10 @@ UIViewController *DYNativeSettingsCreatePage(NSString *title, NSArray<NSDictiona
     DYNSAdaptOwnCellLayout(self);
 }
 - (void)layoutSubviews {
+    %orig;
+    DYNSAdaptOwnCellLayout(self);
+}
+- (void)updateSubviewsAfterLayout {
     %orig;
     DYNSAdaptOwnCellLayout(self);
 }

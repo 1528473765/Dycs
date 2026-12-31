@@ -64,10 +64,40 @@ static BOOL DYEnhMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
     double width = video.width.doubleValue, height = video.height.doubleValue;
     return width <= 0 || height <= 0 || (height / width) >= kDYEnhMinFullscreenAspect;
 }
+static BOOL DYEnhViewTreeContainsClass(UIView *view, Class cls, NSUInteger depth) {
+    if (!view || !cls) return NO;
+    if ([view isKindOfClass:cls]) return YES;
+    if (depth == 0) return NO;
+    for (UIView *subview in view.subviews) {
+        if (DYEnhViewTreeContainsClass(subview, cls, depth - 1)) return YES;
+    }
+    return NO;
+}
+static BOOL DYEnhIsLivePreviewPage(UIView *view, AWEDPlayerViewController_Merge *merge) {
+    Class liveCls = NSClassFromString(@"AWELivePreStream4LayerContainerView");
+    Class cellContentCls = NSClassFromString(@"UITableViewCellContentView");
+    if (liveCls) {
+        for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+            if ([ancestor isKindOfClass:liveCls]) return YES;
+            if (cellContentCls && [ancestor isKindOfClass:cellContentCls]) break;
+        }
+        UIView *content = DYEnhCellContentView(view);
+        if (content && DYEnhViewTreeContainsClass(content, liveCls, 4)) return YES;
+    }
+    id model = merge.model;
+    @try {
+        id live = [model valueForKey:@"isLive"];
+        if ([live respondsToSelector:@selector(boolValue)] && [live boolValue]) return YES;
+        id cellRoom = [model valueForKey:@"cellRoom"];
+        if (cellRoom && cellRoom != NSNull.null) return YES;
+    } @catch (__unused NSException *exception) {}
+    return NO;
+}
 static CGRect DYEnhVideoTargetFrame(UIView *view) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
     UIWindow *window = view.window;
     if (window && window.windowLevel != UIWindowLevelNormal) return CGRectNull;
+    if (DYEnhIsLivePreviewPage(view, (AWEDPlayerViewController_Merge *)view.nextResponder)) return CGRectNull;
     UIView *parent = view.superview;
     CGFloat width = CGRectGetWidth(parent.bounds), height = CGRectGetHeight(parent.bounds);
     if (width <= 0 || height <= 0) return CGRectNull;
