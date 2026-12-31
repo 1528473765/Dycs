@@ -41,7 +41,9 @@ NSDictionary *DY778DefaultValues(void) {
         @"liveInfo.clockAppearance": @{},
         @"liveEntries.collect": @NO, @"liveEntries.collectDuration": @NO, @"liveEntries.snapToEdge": @YES, @"liveEntries.opacity": @.55,
         @"enhance.videoFullscreen": @NO, @"enhance.progressAlwaysVisible": @NO,
-        @"enhance.progressPlayedOnly": @NO, @"enhance.progressTimeStyle": @0
+        @"enhance.progressPlayedOnly": @NO, @"enhance.progressTimeStyle": @0,
+        @"enhance.modernLongPressPanel": @NO, @"enhance.longPressPanelBlur": @NO,
+        @"enhance.longPressPanelDark": @NO
     };
 }
 

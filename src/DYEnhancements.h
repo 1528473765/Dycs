@@ -5,11 +5,17 @@ FOUNDATION_EXPORT NSString *const DYEnhanceVideoFullscreenKey;
 FOUNDATION_EXPORT NSString *const DYEnhanceProgressAlwaysVisibleKey;
 FOUNDATION_EXPORT NSString *const DYEnhanceProgressPlayedOnlyKey;
 FOUNDATION_EXPORT NSString *const DYEnhanceProgressTimeStyleKey;
+FOUNDATION_EXPORT NSString *const DYEnhanceModernLongPressPanelKey;
+FOUNDATION_EXPORT NSString *const DYEnhanceLongPressPanelBlurKey;
+FOUNDATION_EXPORT NSString *const DYEnhanceLongPressPanelDarkKey;
 
 FOUNDATION_EXPORT BOOL DYEnhanceVideoFullscreenOn(void);
 FOUNDATION_EXPORT BOOL DYEnhanceProgressAlwaysVisibleOn(void);
 FOUNDATION_EXPORT BOOL DYEnhanceProgressPlayedOnlyOn(void);
 FOUNDATION_EXPORT NSInteger DYEnhanceProgressTimeStyle(void);
+FOUNDATION_EXPORT BOOL DYEnhanceModernLongPressPanelOn(void);
+FOUNDATION_EXPORT BOOL DYEnhanceLongPressPanelBlurOn(void);
+FOUNDATION_EXPORT BOOL DYEnhanceLongPressPanelDarkOn(void);
 FOUNDATION_EXPORT void DYEnhancementsRefresh(void);
 
 FOUNDATION_EXPORT UIViewController *DYCreateEnhancementsSettingsController(void);
