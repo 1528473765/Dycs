@@ -335,15 +335,22 @@ static NSString *DYBottomEntryModeKey(NSDictionary *entry) {
     return DYBottomModeKeyForIdentifier(DYCleanString(entry, @"id"), DYCleanString(entry, @"legacy"));
 }
 
-static NSString *DYBottomEntryTitle(NSDictionary *entry) {
+static NSString *DYBottomEntryCustomName(NSDictionary *entry) {
+    NSString *identifier = DYCleanString(entry, @"id");
+    if (!identifier.length) return nil;
+    NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+    NSString *custom = DYCleanString(DY778Preferences(), nameKey);
+    return custom.length ? custom : nil;
+}
+
+static NSString *DYBottomEntryDefaultTitle(NSDictionary *entry) {
     NSString *identifier = DYCleanString(entry, @"id");
     NSString *legacy = DYCleanString(entry, @"legacy");
-    NSString *custom = nil;
-    if (identifier.length) {
-        NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
-        custom = DYCleanString(DY778Preferences(), nameKey);
-    }
-    return custom ?: DYBottomLegacyTitle(legacy) ?: DYCleanString(entry, @"raw") ?: identifier;
+    return DYBottomLegacyTitle(legacy) ?: DYCleanString(entry, @"raw") ?: identifier;
+}
+
+static NSString *DYBottomEntryTitle(NSDictionary *entry) {
+    return DYBottomEntryCustomName(entry) ?: DYBottomEntryDefaultTitle(entry);
 }
 
 static BOOL DYBottomStackIsBottom(UIView *stack) {
@@ -551,61 +558,80 @@ static NSString *DYBottomCatalogSummary(void) {
     return adjusted ? [NSString stringWithFormat:@"%@ · 独立调整 %ld 项", summary, (long)adjusted] : summary;
 }
 
-static void DYBottomRefreshVisibleTitles(UIViewController *page) {
-    if (!page) return;
-    NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
-    for (NSDictionary *entry in DYBottomCatalogEntries()) {
-        NSString *key = DYBottomEntryModeKey(entry);
-        if (key.length) titles[key] = DYBottomEntryTitle(entry);
-    }
-    @try {
-        id viewModel = [page valueForKey:@"viewModel"];
-        for (id section in [viewModel valueForKey:@"sectionDataArray"]) {
-            for (id item in [section valueForKey:@"itemArray"]) {
-                NSString *identifier = [item valueForKey:@"identifier"];
-                NSString *title = [identifier isKindOfClass:NSString.class] ? titles[identifier] : nil;
-                if (title) [item setValue:title forKey:@"title"];
-            }
-        }
-    } @catch (__unused NSException *exception) {}
-    DYNativeSettingsRefreshPage(page);
+static NSString *DYBottomRenameRowIdentifier(NSString *modeKey) {
+    return [@"playback.bottomRename." stringByAppendingString:modeKey ?: @""];
 }
 
-static void DYBottomPresentRename(UIViewController *presenter) {
-    NSArray<NSDictionary *> *entries = DYBottomCatalogEntries();
-    if (!presenter || !entries.count) return;
+static void DYBottomRefreshVisiblePages(UIViewController *page) {
+    if (!page) return;
+    NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *details = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in DYBottomCatalogEntries()) {
+        NSString *key = DYBottomEntryModeKey(entry);
+        if (!key.length) continue;
+        titles[key] = DYBottomEntryTitle(entry);
+        details[DYBottomRenameRowIdentifier(key)] = DYBottomEntryCustomName(entry) ?: @"默认";
+    }
 
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"重命名已收录类型"
-        message:@"选择要重命名的底部栏目。" preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSDictionary *entry in entries) {
-        NSString *identifier = DYCleanString(entry, @"id");
-        NSString *currentTitle = DYBottomEntryTitle(entry);
-        [sheet addAction:[UIAlertAction actionWithTitle:currentTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            UIAlertController *input = [UIAlertController alertControllerWithTitle:@"重命名类型"
-                message:currentTitle preferredStyle:UIAlertControllerStyleAlert];
-            [input addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-                NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
-                textField.text = DYCleanString(DY778Preferences(), nameKey);
-                textField.placeholder = currentTitle;
-                textField.clearButtonMode = UITextFieldViewModeWhileEditing;
-            }];
-            [input addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-            [input addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *saveAction) {
-                NSString *name = [input.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
-                DY778Set(nameKey, name ?: @"");
-                DYBottomRefreshVisibleTitles(presenter);
-            }]];
-            [presenter presentViewController:input animated:YES completion:nil];
-        }]];
+    NSArray<UIViewController *> *pages = page.navigationController.viewControllers;
+    if (!pages.count) pages = @[page];
+    for (UIViewController *visiblePage in pages) {
+        @try {
+            id viewModel = [visiblePage valueForKey:@"viewModel"];
+            for (id section in [viewModel valueForKey:@"sectionDataArray"]) {
+                for (id item in [section valueForKey:@"itemArray"]) {
+                    NSString *identifier = [item valueForKey:@"identifier"];
+                    if (![identifier isKindOfClass:NSString.class]) continue;
+                    NSString *title = titles[identifier];
+                    if (title) [item setValue:title forKey:@"title"];
+                    NSString *detail = details[identifier];
+                    if (detail) [item setValue:detail forKey:@"detail"];
+                }
+            }
+        } @catch (__unused NSException *exception) {}
+        DYNativeSettingsRefreshPage(visiblePage);
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    UIPopoverPresentationController *popover = sheet.popoverPresentationController;
-    if (popover) {
-        popover.sourceView = presenter.view;
-        popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+}
+
+static void DYBottomPresentRenameEditor(UIViewController *presenter, NSDictionary *entry) {
+    if (!presenter || !entry) return;
+    NSString *identifier = DYCleanString(entry, @"id");
+    NSString *defaultTitle = DYBottomEntryDefaultTitle(entry);
+    NSString *customName = DYBottomEntryCustomName(entry);
+    UIAlertController *input = [UIAlertController alertControllerWithTitle:@"修改名称"
+        message:defaultTitle preferredStyle:UIAlertControllerStyleAlert];
+    [input addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.text = customName;
+        textField.placeholder = defaultTitle;
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [input addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [input addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *name = [input.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+        DY778Set(nameKey, name ?: @"");
+        DYBottomRefreshVisiblePages(presenter);
+    }]];
+    [presenter presentViewController:input animated:YES completion:nil];
+}
+
+static UIViewController *DYCreateBottomRenameSettingsController(void) {
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *entry in DYBottomCatalogEntries()) {
+        NSString *key = DYBottomEntryModeKey(entry);
+        NSString *title = DYBottomEntryDefaultTitle(entry);
+        if (!key.length || !title.length) continue;
+        NSString *detail = DYBottomEntryCustomName(entry) ?: @"默认";
+        NSDictionary *capturedEntry = entry;
+        [items addObject:DYNativeSettingsMakeAction(DYBottomRenameRowIdentifier(key), title, detail, ^(UIViewController *presenter) {
+            DYBottomPresentRenameEditor(presenter, capturedEntry);
+        })];
     }
-    [presenter presentViewController:sheet animated:YES completion:nil];
+    NSArray *sections = @[
+        DYNativeSettingsMakeSection(@"已收录类型",
+            @"留空并保存可恢复默认名称。重命名只影响设置中的显示，不改变作品内容。", items)
+    ];
+    return DYNativeSettingsPageFromSections(@"重命名已收录类型", sections);
 }
 
 static UIViewController *DYCreateBottomCatalogSettingsController(void) {
@@ -631,7 +657,10 @@ static UIViewController *DYCreateBottomCatalogSettingsController(void) {
         [sections addObject:DYNativeSettingsMakeSection(@"已收录类型", nil, entryItems)];
         NSArray *nameItems = @[
             DYNativeSettingsMakeAction(@"playback.bottomRename", @"重命名已收录类型", nil, ^(UIViewController *presenter) {
-                DYBottomPresentRename(presenter);
+                UIViewController *page = DYCreateBottomRenameSettingsController();
+                if (!page) return;
+                if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+                else [presenter presentViewController:page animated:YES completion:nil];
             })
         ];
         [sections addObject:DYNativeSettingsMakeSection(@"名称", nil, nameItems)];

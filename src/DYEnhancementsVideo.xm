@@ -69,10 +69,16 @@ static CGRect DYEnhVideoTargetFrame(UIView *view) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
     UIWindow *window = view.window;
     if (window && window.windowLevel != UIWindowLevelNormal) return CGRectNull;
+
+    AWEDPlayerViewController_Merge *merge = (AWEDPlayerViewController_Merge *)view.nextResponder;
+    BOOL canCover = DYEnhMergeCanCoverScreen(merge);
+    // 横屏、图文和低比例视频保留原生详情布局，避免全屏容器把“全屏观看”按钮压进画面。
+    if ([merge isKindOfClass:DYEnhMergeClass()] && !canCover) return CGRectNull;
+
     UIView *parent = view.superview;
     CGFloat width = CGRectGetWidth(parent.bounds), height = CGRectGetHeight(parent.bounds);
     if (width <= 0 || height <= 0) return CGRectNull;
-    if (DYEnhMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder)) {
+    if (canCover) {
         CGFloat full = DYEnhFullCellHeight(view);
         if (full > height) height = full;
     }
@@ -84,10 +90,51 @@ static CGRect DYEnhVideoTargetFrame(UIView *view) {
 static NSNumber *DYEnhOriginalHeight(UITableView *table) {
     return objc_getAssociatedObject(table, &kDYEnhOriginalHeightKey);
 }
+
+static AWEDPlayerViewController_Merge *DYEnhMergeInViewHierarchy(UIView *view, NSUInteger depth) {
+    if (!view || depth == 0) return nil;
+    Class mergeClass = DYEnhMergeClass();
+    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:mergeClass]) return (AWEDPlayerViewController_Merge *)responder;
+    }
+    for (UIView *subview in view.subviews) {
+        AWEDPlayerViewController_Merge *merge = DYEnhMergeInViewHierarchy(subview, depth - 1);
+        if (merge) return merge;
+    }
+    return nil;
+}
+
+static BOOL DYEnhTableShowsNonCoverMerge(UITableView *table) {
+    if (!table) return NO;
+    NSMutableArray<UIView *> *roots = [NSMutableArray arrayWithObject:table];
+    [roots addObjectsFromArray:table.visibleCells];
+    for (UIView *root in roots) {
+        AWEDPlayerViewController_Merge *merge = DYEnhMergeInViewHierarchy(root, 5);
+        if (merge && !DYEnhMergeCanCoverScreen(merge)) return YES;
+    }
+    return NO;
+}
+
+static CGRect DYEnhRestoreTableHeightIfNeeded(UITableView *table, CGRect frame) {
+    NSNumber *original = DYEnhOriginalHeight(table);
+    if (!original) return CGRectNull;
+    objc_setAssociatedObject(table, &kDYEnhOriginalHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gDYEnhStretchedTables removeObject:table];
+    CGFloat height = original.doubleValue;
+    if (isfinite(height) && height > 0 && fabs(CGRectGetHeight(frame) - height) > kDYEnhGeometryTolerance) {
+        frame.size.height = height;
+        return frame;
+    }
+    return CGRectNull;
+}
+
 static CGRect DYEnhTableAdjustFrame(UITableView *table, CGRect frame) {
     if (!DYEnhanceVideoFullscreenOn()) {
         objc_setAssociatedObject(table, &kDYEnhOriginalHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return CGRectNull;
+    }
+    if (DYEnhTableShowsNonCoverMerge(table)) {
+        return DYEnhRestoreTableHeightIfNeeded(table, frame);
     }
     CGFloat target = CGRectGetHeight(table.superview ? table.superview.bounds : table.bounds);
     CGFloat current = CGRectGetHeight(frame);
@@ -130,8 +177,9 @@ static UITableView *DYEnhTableForView(UIView *view) {
 }
 static CGRect DYEnhHUDAdjustFrame(UIView *view, CGRect frame) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
-    UIView *table = DYEnhTableForView(view);
-    NSNumber *original = DYEnhOriginalHeight((UITableView *)table);
+    UITableView *table = DYEnhTableForView(view);
+    if (DYEnhTableShowsNonCoverMerge(table)) return CGRectNull;
+    NSNumber *original = DYEnhOriginalHeight(table);
     if (!table || !original) return CGRectNull;
     CGFloat pinned = original.doubleValue;
     if (CGRectGetHeight(frame) <= pinned + kDYEnhGeometryTolerance) return CGRectNull;
