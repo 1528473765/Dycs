@@ -60,7 +60,7 @@ static NSString *DYGlassPlusStyleLabel(DYGlassPlusStyle style) {
 }
 
 static void DYGlassShowHeightEditor(UIViewController *presenter, id item) {
-    if (!presenter || !item) return;
+    if (!presenter) return;
     CGFloat current = (CGFloat)DY778Number(DYGlassTabBarHeightKey);
     if (!isfinite(current)) current = 0;
     current = round(MAX(DYGlassTabBarHeightDeltaMinimum, MIN(DYGlassTabBarHeightDeltaMaximum, current)));
@@ -170,7 +170,7 @@ UIViewController *DYCreateGlassSettingsController(void) {
         DYGlassTabBarRefresh();
     });
 
-    __weak id weakHeightItem = nil;
+    __block __weak id weakHeightItem = nil;
     id heightItem = DYNativeSettingsMakeAction(@"glass.tabBarHeight", @"修改底栏高度", DYGlassHeightCurrentText(),
                                                ^(UIViewController *presenter) {
         DYGlassShowHeightEditor(presenter, weakHeightItem);
@@ -202,8 +202,8 @@ UIViewController *DYCreateGlassSettingsController(void) {
     if (styleSection) [sections addObject:styleSection];
 
     // 拍摄按钮
-    __weak id weakPlusItem = nil;
-    __weak id weakIconItem = nil;
+    __block __weak id weakPlusItem = nil;
+    __block __weak id weakIconItem = nil;
     DYGlassPlusStyle plusStyle = DYGlassPlusStyleCurrent();
     id plusItem = DYNativeSettingsMakeChoice(DYGlassPlusStyleKey, @"拍摄按钮",
                                              @[ @"默认", @"新图标", @"新双色图标", @"自定义图片" ], (NSInteger)plusStyle,

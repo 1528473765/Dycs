@@ -697,7 +697,7 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
         if (item) [infoItems addObject:item];
     }
 
-    __weak AWESettingItemModel *weakTextColorItem = nil;
+    __block __weak AWESettingItemModel *weakTextColorItem = nil;
     AWESettingItemModel *textColorItem = DYNativeSettingsMakeAction(@"修改文字颜色", @"修改文字颜色", DYPIStoredTextColor() ?: @"默认", ^(UIViewController *presenter) {
         DYPIOpenColorPicker(presenter, @"修改文字颜色", DYPIStoredTextColor(), ^(NSString *hex) {
             DYPIWriteColor(kTextColor, hex);
@@ -708,14 +708,14 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
     weakTextColorItem = textColorItem;
     if (textColorItem) [infoItems addObject:textColorItem];
 
-    __weak AWESettingItemModel *weakResetTextItem = nil;
+    __block __weak AWESettingItemModel *weakResetTextItem = nil;
     AWESettingItemModel *resetTextItem = DYNativeSettingsMakeAction(@"恢复默认文本颜色", @"恢复默认文本颜色", @"", ^(UIViewController *presenter) {
         DYPIConfirmResetColor(presenter, weakResetTextItem, NO);
     });
     weakResetTextItem = resetTextItem;
     if (resetTextItem) [infoItems addObject:resetTextItem];
 
-    __weak AWESettingItemModel *weakBadgeColorItem = nil;
+    __block __weak AWESettingItemModel *weakBadgeColorItem = nil;
     AWESettingItemModel *badgeColorItem = DYNativeSettingsMakeAction(@"修改图标颜色", @"修改图标颜色", DYPIStoredColor(kBadgeColor) ?: @"默认", ^(UIViewController *presenter) {
         DYPIOpenColorPicker(presenter, @"修改图标颜色", DYPIStoredColor(kBadgeColor), ^(NSString *hex) {
             DYPIWriteColor(kBadgeColor, hex);
@@ -726,14 +726,14 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
     weakBadgeColorItem = badgeColorItem;
     if (badgeColorItem) [infoItems addObject:badgeColorItem];
 
-    __weak AWESettingItemModel *weakResetBadgeItem = nil;
+    __block __weak AWESettingItemModel *weakResetBadgeItem = nil;
     AWESettingItemModel *resetBadgeItem = DYNativeSettingsMakeAction(@"恢复默认图标颜色", @"恢复默认图标颜色", @"", ^(UIViewController *presenter) {
         DYPIConfirmResetColor(presenter, weakResetBadgeItem, YES);
     });
     weakResetBadgeItem = resetBadgeItem;
     if (resetBadgeItem) [infoItems addObject:resetBadgeItem];
 
-    __weak AWESettingItemModel *weakOffsetItem = nil;
+    __block __weak AWESettingItemModel *weakOffsetItem = nil;
     AWESettingItemModel *offsetItem = DYNativeSettingsMakeAction(@"图标垂直偏移", @"图标垂直偏移",
         [NSString stringWithFormat:@"%+.1fpt", DYPIDoublePref(kBadgeVerticalOffset, 0)], ^(UIViewController *presenter) {
         DYPIShowNumberEditor(presenter, weakOffsetItem, NO);
@@ -741,7 +741,7 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
     weakOffsetItem = offsetItem;
     if (offsetItem) [infoItems addObject:offsetItem];
 
-    __weak AWESettingItemModel *weakFontItem = nil;
+    __block __weak AWESettingItemModel *weakFontItem = nil;
     AWESettingItemModel *fontItem = DYNativeSettingsMakeAction(@"字体大小调节", @"字体大小调节",
         [NSString stringWithFormat:@"%+.1fpt", DYPIDoublePref(kFontSizeOffset, 0.5)], ^(UIViewController *presenter) {
         DYPIShowNumberEditor(presenter, weakFontItem, YES);
