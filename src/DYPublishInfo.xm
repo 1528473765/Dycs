@@ -9,6 +9,7 @@
 #import "DYShareLiveInfoSettings.h"
 #import "DY778Enhancements.h"
 #import "DYEnhancements.h"
+#import "DYGlassSettings.h"
 #import "DYNativeSettings.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -669,7 +670,14 @@ static UIViewController *DYPICreateSettingsController(UIViewController *hostCont
         if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
         else [presenter presentViewController:page animated:YES completion:nil];
     });
-    for (id entry in @[parserEntry ?: [NSNull null], liveEntry ?: [NSNull null], enhanceEntry ?: [NSNull null]]) {
+    id glassEntry = DYNativeSettingsMakeAction(@"dypi.glass", @"液态玻璃", @"", ^(UIViewController *presenter) {
+        UIViewController *page = DYCreateGlassSettingsController();
+        if (!page) return;
+        if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+        else [presenter presentViewController:page animated:YES completion:nil];
+    });
+    for (id entry in @[parserEntry ?: [NSNull null], liveEntry ?: [NSNull null], enhanceEntry ?: [NSNull null],
+                       glassEntry ?: [NSNull null]]) {
         if ([entry isKindOfClass:NSNull.class]) continue;
         [navItems addObject:entry];
     }
