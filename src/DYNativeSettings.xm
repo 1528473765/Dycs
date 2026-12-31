@@ -47,12 +47,23 @@
 @property (nonatomic, strong) UILabel *titleLabel;
 @end
 
+@interface AWESettingsTableViewCell : UITableViewCell
+@property (nonatomic, strong, readonly) AWESettingItemModel *itemModel;
+@property (nonatomic, strong, readonly) UILabel *titleLabel;
+@property (nonatomic, strong, readonly) UILabel *detailLabel;
+@property (nonatomic, strong, readonly) UIImageView *iconImageView;
+@property (nonatomic, strong, readonly) UIView *lineView;
+@property (nonatomic, strong, readonly) UIView *containerView;
+- (void)setItemModel:(id)model;
+@end
+
 @interface AWEUIThemeManager : NSObject
 + (BOOL)isLightTheme;
 @end
 
 static char kDYNSViewModelKey;
 static char kDYNSPageTitleKey;
+static char kDYNSOwnItemKey;
 static __weak UIViewController *gDYNSActivePage = nil;
 static NSHashTable<UIViewController *> *gDYNSPages = nil;
 static BOOL gDYNSObserverInstalled = NO;
@@ -136,7 +147,51 @@ static AWESettingItemModel *DYNSBaseItem(NSString *identifier, NSString *title, 
     item.cellType = cellType;
     item.colorStyle = 2;
     item.isEnable = YES;
+    objc_setAssociatedObject(item, &kDYNSOwnItemKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return item;
+}
+
+// 本插件的行不显示图标：隐藏图标并把标题左移到原图标位，分隔线同步左移。
+static void DYNSAdaptOwnCellLayout(AWESettingsTableViewCell *cell) {
+    if (!cell || ![cell isKindOfClass:NSClassFromString(@"AWESettingsTableViewCell")]) return;
+    AWESettingItemModel *item = [cell respondsToSelector:@selector(itemModel)] ? cell.itemModel : nil;
+    if (!item || !objc_getAssociatedObject(item, &kDYNSOwnItemKey)) return;
+    UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? cell.titleLabel : nil;
+    if (!title || !title.superview) return;
+    UIView *host = title.superview;
+    UIImageView *icon = [cell respondsToSelector:@selector(iconImageView)] ? cell.iconImageView : nil;
+    if (icon) icon.hidden = YES;
+
+    CGRect titleFrame = title.frame;
+    CGFloat targetX = titleFrame.origin.x;
+    CGRect iconRect = icon ? [icon convertRect:icon.bounds toView:host] : CGRectZero;
+    if (icon && CGRectGetWidth(iconRect) > 0.5) targetX = CGRectGetMinX(iconRect);
+    else if (titleFrame.origin.x > 32.5) targetX = titleFrame.origin.x - 32.0;
+    if (targetX < 0) targetX = 0;
+    if (targetX >= titleFrame.origin.x - 0.5) return;
+
+    CGFloat maxX = CGRectGetMaxX(titleFrame);
+    CGFloat width = maxX - targetX;
+    UILabel *detail = [cell respondsToSelector:@selector(detailLabel)] ? cell.detailLabel : nil;
+    if (detail && !detail.hidden && detail.text.length > 0 && detail.superview) {
+        CGRect detailRect = [detail convertRect:detail.bounds toView:host];
+        if (CGRectGetWidth(detailRect) > 0.5) {
+            CGFloat limit = CGRectGetMinX(detailRect) - 8.0;
+            if (limit > targetX + 20.0 && limit < maxX) width = limit - targetX;
+        }
+    }
+    title.frame = CGRectMake(targetX, titleFrame.origin.y, width, titleFrame.size.height);
+
+    UIView *line = [cell respondsToSelector:@selector(lineView)] ? cell.lineView : nil;
+    if (line && line.superview == host && !line.hidden) {
+        CGRect lineFrame = line.frame;
+        CGFloat delta = targetX - titleFrame.origin.x;
+        if (delta < 0 && lineFrame.origin.x > titleFrame.origin.x - 4.0) {
+            lineFrame.origin.x += delta;
+            lineFrame.size.width = MAX(0, lineFrame.size.width - delta);
+            line.frame = lineFrame;
+        }
+    }
 }
 
 id DYNativeSettingsMakeSwitch(NSString *identifier, NSString *title, BOOL isOn, void (^onChange)(BOOL isOn)) {
@@ -356,7 +411,7 @@ static void DYNSPresentEndpointEditor(UIViewController *presenter, AWESettingIte
         NSString *value = [alert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         DY778Set(@"shareParser.endpoint", value ?: @"");
         AWESettingItemModel *strongItem = weakItem;
-        strongItem.detail = value.length ? @"已设置接口 · 点击修改或清空" : @"未设置 · 点击填写";
+        strongItem.detail = value.length ? @"已设置" : @"未设置";
         DYNativeSettingsRefreshPage(presenter);
     }]];
     alert.overrideUserInterfaceStyle = DYNSResolvedTheme(presenter.view);
@@ -435,7 +490,7 @@ UIViewController *DYNativeSettingsCreatePage(NSString *title, NSArray<NSDictiona
                     NSString *value = DY778String(key);
                     AWESettingItemModel *item = DYNSBaseItem(key, rowTitle, 26);
                     if (!item) continue;
-                    item.detail = value.length ? @"已设置接口 · 点击修改或清空" : @"未设置 · 点击填写";
+                    item.detail = value.length ? @"已设置" : @"未设置";
                     __weak AWESettingItemModel *weakItem = item;
                     item.cellTappedBlock = ^{
                         UIViewController *presenter = DYNSActivePage();
@@ -473,5 +528,16 @@ UIViewController *DYNativeSettingsCreatePage(NSString *title, NSArray<NSDictiona
     dispatch_async(dispatch_get_main_queue(), ^{
         DYNSSetTitle(self, pageTitle);
     });
+}
+%end
+
+%hook AWESettingsTableViewCell
+- (void)setItemModel:(id)model {
+    %orig;
+    DYNSAdaptOwnCellLayout(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    DYNSAdaptOwnCellLayout(self);
 }
 %end

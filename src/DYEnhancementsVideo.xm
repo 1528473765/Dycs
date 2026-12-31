@@ -198,6 +198,84 @@ static void DYEnhApplyTabBarBackdrop(AWENormalModeTabBar *bar) {
     }
 }
 
+#pragma mark - 作品详情页底栏透明
+
+static char kDYEnhBarOrigBGKey;
+static char kDYEnhBarOrigOpaqueKey;
+static NSHashTable<UIView *> *gDYEnhCommentBars;
+static NSHashTable<UIView *> *gDYEnhBarBgViews;
+static NSHashTable<UIView *> *gDYEnhReplayViews;
+
+static void DYEnhApplyBarBackground(UIView *view, BOOL clear) {
+    if (!view) return;
+    id orig = objc_getAssociatedObject(view, &kDYEnhBarOrigBGKey);
+    if (clear) {
+        if (!orig) {
+            objc_setAssociatedObject(view, &kDYEnhBarOrigBGKey, view.backgroundColor ?: (id)NSNull.null,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kDYEnhBarOrigOpaqueKey, @(view.opaque),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (![view.backgroundColor isEqual:UIColor.clearColor]) view.backgroundColor = UIColor.clearColor;
+        if (view.opaque) view.opaque = NO;
+        return;
+    }
+    if (orig) {
+        view.backgroundColor = orig == NSNull.null ? nil : (UIColor *)orig;
+        NSNumber *opaque = objc_getAssociatedObject(view, &kDYEnhBarOrigOpaqueKey);
+        if (opaque) view.opaque = opaque.boolValue;
+        objc_setAssociatedObject(view, &kDYEnhBarOrigBGKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDYEnhBarOrigOpaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static BOOL DYEnhBarColorIsOpaque(UIColor *color) {
+    return color && CGColorGetAlpha(color.CGColor) >= 0.98;
+}
+
+static BOOL DYEnhBarViewFillsSuperview(UIView *view) {
+    UIView *parent = view.superview;
+    if (!parent) return NO;
+    CGRect frame = view.frame, bounds = parent.bounds;
+    return fabs(CGRectGetMinX(frame) - CGRectGetMinX(bounds)) <= kDYEnhGeometryTolerance
+        && fabs(CGRectGetMinY(frame) - CGRectGetMinY(bounds)) <= kDYEnhGeometryTolerance
+        && fabs(CGRectGetWidth(frame) - CGRectGetWidth(bounds)) <= kDYEnhGeometryTolerance
+        && fabs(CGRectGetHeight(frame) - CGRectGetHeight(bounds)) <= kDYEnhGeometryTolerance;
+}
+
+static UIView *DYEnhBarFillView(UIView *root, NSUInteger depth) {
+    for (UIView *subview in root.subviews) {
+        if (objc_getAssociatedObject(subview, &kDYEnhBarOrigBGKey)) return subview;
+        if (!subview.hidden && object_getClass(subview) == UIView.class
+            && DYEnhBarViewFillsSuperview(subview) && DYEnhBarColorIsOpaque(subview.backgroundColor)) {
+            return subview;
+        }
+        if (depth > 0) {
+            UIView *match = DYEnhBarFillView(subview, depth - 1);
+            if (match) return match;
+        }
+    }
+    return nil;
+}
+
+static void DYEnhApplyDetailBarTransparency(UIView *bar) {
+    if (!bar) return;
+    if (!gDYEnhCommentBars) gDYEnhCommentBars = [NSHashTable weakObjectsHashTable];
+    [gDYEnhCommentBars addObject:bar];
+    UIView *fill = DYEnhBarFillView(bar, 1);
+    if (fill) DYEnhApplyBarBackground(fill, DYEnhanceVideoFullscreenOn());
+}
+
+static void DYEnhanceDetailBarsRefresh(void) {
+    BOOL clear = DYEnhanceVideoFullscreenOn();
+    for (UIView *bar in gDYEnhCommentBars.allObjects) {
+        UIView *fill = DYEnhBarFillView(bar, 1);
+        if (fill) DYEnhApplyBarBackground(fill, clear);
+    }
+    for (UIView *view in gDYEnhBarBgViews.allObjects) DYEnhApplyBarBackground(view, clear);
+    for (UIView *view in gDYEnhReplayViews.allObjects) DYEnhApplyBarBackground(view, clear);
+}
+
 #pragma mark - 清屏与进度底衬
 
 static AFDPureModePageContainerViewController *DYEnhPurePageForView(UIView *view) {
@@ -585,6 +663,38 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
 %end
 %end
 
+%group DYEnhCommentBarHooks
+%hook AWECommentInputBackgroundView
+- (void)didMoveToWindow { %orig; DYEnhApplyDetailBarTransparency(self); }
+- (void)layoutSubviews { %orig; DYEnhApplyDetailBarTransparency(self); }
+%end
+%end
+
+%group DYEnhDetailBarFillHooks
+%hook AWEAwemeDetailBottomBarCoordinator
+- (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView {
+    %orig;
+    if (!gDYEnhBarBgViews) gDYEnhBarBgViews = [NSHashTable weakObjectsHashTable];
+    UIView *backgroundView = self.bottomBarBackgroundView;
+    if (backgroundView) [gDYEnhBarBgViews addObject:backgroundView];
+    DYEnhApplyBarBackground(backgroundView, DYEnhanceVideoFullscreenOn());
+}
+%end
+%end
+
+%group DYEnhQuickReplayHooks
+%hook AWEIMFeedVideoQuickReplayInputViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *view = self.viewIfLoaded;
+    if (!view) return;
+    if (!gDYEnhReplayViews) gDYEnhReplayViews = [NSHashTable weakObjectsHashTable];
+    [gDYEnhReplayViews addObject:view];
+    DYEnhApplyBarBackground(view, DYEnhanceVideoFullscreenOn());
+}
+%end
+%end
+
 %ctor {
     gDYEnhStretchedTables = [NSHashTable weakObjectsHashTable];
     gDYEnhPurePages = [NSHashTable weakObjectsHashTable];
@@ -595,6 +705,9 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     gDYEnhUnderlineViews = [NSHashTable weakObjectsHashTable];
     gDYEnhUnderlineStates = [NSHashTable weakObjectsHashTable];
     gDYEnhPureUnderlines = [NSMapTable weakToWeakObjectsMapTable];
+    gDYEnhCommentBars = [NSHashTable weakObjectsHashTable];
+    gDYEnhBarBgViews = [NSHashTable weakObjectsHashTable];
+    gDYEnhReplayViews = [NSHashTable weakObjectsHashTable];
     %init(DYEnhGlobal);
     if (NSClassFromString(@"AWEFeedDataSafeTableView")) %init(DYEnhFeedHooks);
     if (NSClassFromString(@"AWEAwemeDetailTableViewController")) %init(DYEnhDetailHooks);
@@ -608,6 +721,14 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     if (NSClassFromString(@"AWEDProgressFeedContainer")) %init(DYEnhProgressUnderlineFeedHooks);
     if (NSClassFromString(@"AWEDProgressStateChangeContainer")) %init(DYEnhProgressUnderlineStateHooks);
     if (NSClassFromString(@"AWENormalModeTabBar")) %init(DYEnhTabBarHooks);
+    if (NSClassFromString(@"AWECommentInputBackgroundView")) %init(DYEnhCommentBarHooks);
+    if (class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator"),
+                                @selector(updateBottomBarBackgroundViewWithBottomBarView:))
+        && class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator"),
+                                   @selector(bottomBarBackgroundView))) {
+        %init(DYEnhDetailBarFillHooks);
+    }
+    if (NSClassFromString(@"AWEIMFeedVideoQuickReplayInputViewController")) %init(DYEnhQuickReplayHooks);
 }
 
 void DYEnhancementsRefresh(void) {
@@ -618,6 +739,7 @@ void DYEnhancementsRefresh(void) {
     DYEnhancePlaybackOverlayRefresh();
     DYEnhanceProgressUnderlineRefresh();
     DYEnhanceTabBarBackdropRefresh();
+    DYEnhanceDetailBarsRefresh();
     DYEnhanceProgressAlwaysVisibleRefresh();
     DYEnhanceProgressPlayedOnlyRefresh();
     DYEnhanceProgressTimeRefresh();

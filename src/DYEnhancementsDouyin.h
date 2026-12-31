@@ -135,3 +135,12 @@
 @end
 @interface AFDRoundRectangleButton : UIButton
 @end
+
+@interface AWECommentInputBackgroundView : UIView
+@end
+@interface AWEAwemeDetailBottomBarCoordinator : NSObject
+@property (nonatomic, weak) UIView *bottomBarBackgroundView;
+- (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView;
+@end
+@interface AWEIMFeedVideoQuickReplayInputViewController : UIViewController
+@end

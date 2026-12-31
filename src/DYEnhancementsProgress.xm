@@ -186,6 +186,87 @@ static BOOL DYEnhPadSync(UIView *slider, CGFloat inset, BOOL wakeup) {
     return YES;
 }
 
+#pragma mark - 上方时长让位
+
+static const CGFloat DYEnhTimeLiftHeight = 12;
+static char kDYEnhStackLiftedKey;
+static NSHashTable<UIView *> *gDYEnhStackViews;
+
+static BOOL DYEnhViewTreeContainsClass(UIView *view, Class cls, NSUInteger depth) {
+    if (!view || !cls) return NO;
+    if ([view isKindOfClass:cls]) return YES;
+    if (depth == 0) return NO;
+    for (UIView *subview in view.subviews) {
+        if (DYEnhViewTreeContainsClass(subview, cls, depth - 1)) return YES;
+    }
+    return NO;
+}
+
+static NSUInteger DYEnhViewTreeCountClass(UIView *view, Class cls) {
+    if (!view || !cls) return 0;
+    NSUInteger count = [view isKindOfClass:cls] ? 1 : 0;
+    for (UIView *subview in view.subviews) count += DYEnhViewTreeCountClass(subview, cls);
+    return count;
+}
+
+static BOOL DYEnhStackInPlayInteraction(UIView *stack) {
+    Class cls = NSClassFromString(@"AWEPlayInteractionViewController");
+    if (!cls) return NO;
+    for (UIResponder *responder = stack.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:cls]) return YES;
+    }
+    return NO;
+}
+
+static BOOL DYEnhIsRightStack(UIView *stack) {
+    if (!DYEnhStackInPlayInteraction(stack)) return NO;
+    if ([stack.accessibilityLabel isEqualToString:@"right"]) return YES;
+    if (DYEnhViewTreeContainsClass(stack, NSClassFromString(@"AWEPlayInteractionUserProfileContainerView"), 4)) return YES;
+    if (DYEnhViewTreeContainsClass(stack, NSClassFromString(@"AWEPlayInteractionListenFeedView"), 4)) return YES;
+    NSUInteger buttons = DYEnhViewTreeCountClass(stack, NSClassFromString(@"AWEFeedVideoButton"));
+    BOOL hasLeftAnchor = DYEnhViewTreeContainsClass(stack, NSClassFromString(@"AWEFeedAnchorContainerView"), 4);
+    return buttons >= 2 && !hasLeftAnchor;
+}
+
+static BOOL DYEnhIsInfoStack(UIView *stack) {
+    if (!DYEnhStackInPlayInteraction(stack)) return NO;
+    Class rowClass = NSClassFromString(@"AWEBaseElementView");
+    Class leftClass = NSClassFromString(@"AWEPlayInteractionLeftElement");
+    if (!rowClass || !leftClass) return NO;
+    for (UIView *row in stack.subviews) {
+        if (![row isKindOfClass:rowClass]) continue;
+        id element = nil;
+        @try { element = [row valueForKey:@"element"]; } @catch (__unused NSException *exception) { element = nil; }
+        if ([element isKindOfClass:leftClass]) return YES;
+    }
+    return NO;
+}
+
+static void DYEnhApplyStackLift(UIView *stack) {
+    BOOL above = DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle());
+    BOOL target = above && (DYEnhIsRightStack(stack) || DYEnhIsInfoStack(stack));
+    BOOL owned = objc_getAssociatedObject(stack, &kDYEnhStackLiftedKey) != nil;
+    if (!target) {
+        if (owned) {
+            stack.transform = CGAffineTransformIdentity;
+            objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!gDYEnhStackViews) gDYEnhStackViews = [NSHashTable weakObjectsHashTable];
+    [gDYEnhStackViews addObject:stack];
+    CGAffineTransform targetTransform = CGAffineTransformMakeTranslation(0, -DYEnhTimeLiftHeight);
+    if (!CGAffineTransformEqualToTransform(stack.transform, targetTransform)) stack.transform = targetTransform;
+    objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void DYEnhanceProgressStackLiftRefresh(void) {
+    for (UIView *stack in gDYEnhStackViews.allObjects) {
+        [stack setNeedsLayout];
+        [stack layoutIfNeeded];
+    }
+}
+
 #pragma mark - 读数视图
 
 static CGFloat DYEnhTimeMarginInset(AWEArchEventDataController *edc) {
@@ -363,9 +444,19 @@ void DYEnhanceProgressTimeRefresh(void) {
         return;
     }
     for (UIView *container in gDYEnhTimeContainers.allObjects) DYEnhTimeSync(container);
+    DYEnhanceProgressStackLiftRefresh();
 }
 
 #pragma mark - Hooks
+
+%group DYEnhStackHook
+%hook AWEElementStackView
+- (void)layoutSubviews {
+    %orig;
+    DYEnhApplyStackLift(self);
+}
+%end
+%end
 
 %group DYEnhProgressAlwaysHooks
 %hook AWEDProgressHidePluginContainer
@@ -476,4 +567,5 @@ void DYEnhanceProgressTimeRefresh(void) {
     if (NSClassFromString(@"AWEDProgressLayoutFeedStrategy")) %init(DYEnhProgressStrategyHook);
     if (NSClassFromString(@"AWEDProgressChapterContainer")) %init(DYEnhProgressChapterHook);
     if (NSClassFromString(@"AWEDPlayerProgressContainerView")) %init(DYEnhProgressContainerHook);
+    if (NSClassFromString(@"AWEElementStackView")) %init(DYEnhStackHook);
 }

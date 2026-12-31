@@ -285,7 +285,7 @@
     } else if ([kind isEqualToString:@"action"]) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if ([key isEqualToString:@"shareParser.endpoint"]) {
-            cell.detailTextLabel.text = DY778String(key).length ? @"已设置接口 · 点击修改或清空" : @"未设置 · 点击填写";
+            cell.detailTextLabel.text = DY778String(key).length ? @"已设置" : @"未设置";
         }
     } else if ([kind isEqualToString:@"choice"]) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
