@@ -46,7 +46,7 @@
               @{@"kind": @"switch", @"title": @"分享防误建群", @"key": @"share.hideCreateGroup"}
           ]},
         @{@"title": @"解析接口",
-          @"footer": @"留空时使用内置解析接口；也可填写以 url= 结尾的自定义接口地址，作品链接会自动编码附加。",
+          @"footer": @"需手动填写以 url= 结尾的解析接口地址，作品链接会自动编码附加；留空时不启用作品解析。",
           @"rows": @[
               @{@"kind": @"action", @"title": @"自定义解析接口", @"key": @"shareParser.endpoint"}
           ]},
@@ -284,7 +284,7 @@
     } else if ([kind isEqualToString:@"action"]) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if ([key isEqualToString:@"shareParser.endpoint"]) {
-            cell.detailTextLabel.text = DY778String(key).length ? @"已设置自定义接口 · 点击修改或清空" : @"内置接口 · 点击自定义";
+            cell.detailTextLabel.text = DY778String(key).length ? @"已设置接口 · 点击修改或清空" : @"未设置 · 点击填写";
         }
     } else if ([kind isEqualToString:@"choice"]) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -338,7 +338,7 @@
 
 - (void)dy_editEndpoint {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自定义解析接口"
-        message:@"留空恢复内置接口；接口基址需以 url= 结尾，作品链接会自动编码附加。"
+        message:@"接口基址需以 url= 结尾，作品链接会自动编码附加；留空则不启用解析。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.text = DY778String(@"shareParser.endpoint");

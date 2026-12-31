@@ -7,6 +7,7 @@ FOUNDATION_EXPORT NSString *const DY778LiveAppearancePreferencesKey;
 FOUNDATION_EXPORT NSString *const DY778LiveAppearanceAlignmentKey;
 FOUNDATION_EXPORT NSString *const DY778LiveAppearanceOrderKey;
 FOUNDATION_EXPORT NSString *const DY778LiveAppearanceScaleKey;
+FOUNDATION_EXPORT NSString *const DY778LiveAppearanceStyleKey;
 FOUNDATION_EXPORT const double DY778LiveAppearanceMinimumScale;
 FOUNDATION_EXPORT const double DY778LiveAppearanceMaximumScale;
 
@@ -19,10 +20,15 @@ typedef NS_ENUM(NSInteger, DY778LiveAppearanceOrder) {
     DY778LiveAppearanceViewersFirst,
     DY778LiveAppearanceDurationFirst
 };
+typedef NS_ENUM(NSInteger, DY778LiveAppearanceStyle) {
+    DY778LiveAppearanceStyleCapsule,
+    DY778LiveAppearanceStylePlain
+};
 typedef struct {
     DY778LiveAppearanceAlignment alignment;
     DY778LiveAppearanceOrder order;
     double scale;
+    DY778LiveAppearanceStyle style;
 } DY778LiveAppearance;
 typedef struct { double width, height; } DY778LiveAppearanceSize;
 typedef struct { double x, y, width, height; } DY778LiveAppearanceRect;

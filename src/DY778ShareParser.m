@@ -915,21 +915,7 @@ static void DY778SharePresent(UIViewController *panel,id context) {
     }
     NSString *endpoint=DY778String(@"shareParser.endpoint");
     if (!endpoint.length) {
-        NSDictionary *localMedia=DY778ShareParserLocalMedia(aweme);
-        if (!DY778ShareHasData(localMedia)) {
-            DY778ShowToast(@"share.parse",@"内置接口未取得作品资料，请填写自定义解析接口",NO,NO); return;
-        }
-        __weak UIViewController *localHost=host;
-        dispatch_block_t show=^{
-            dispatch_async(dispatch_get_main_queue(),^{
-                if (generation==DY778ShareParseGeneration) DY778ShareShowResult(localHost,localMedia,generation);
-            });
-        };
-        SEL dismiss=NSSelectorFromString(@"dismissAnimated:completion:");
-        if (DY778ShareCanDismiss(panel,dismiss)) ((void(*)(id,SEL,BOOL,id))objc_msgSend)(panel,dismiss,YES,[show copy]);
-        else if (panel.presentingViewController) [panel dismissViewControllerAnimated:YES completion:show];
-        else show();
-        return;
+        DY778ShowToast(@"share.parse",@"请先填写解析接口地址",NO,NO); return;
     }
     if (!DY778ShareParserAllowsExternalParsing(aweme)) {
         DY778ShowToast(@"share.parse",@"当前作品明确非公开或受限，未发送至外部解析器",NO,NO); return;

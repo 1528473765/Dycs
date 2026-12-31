@@ -37,7 +37,7 @@ NSDictionary *DY778DefaultValues(void) {
         @"liveInfo.viewers": @NO, @"liveInfo.countFormat": @"compact", @"liveInfo.refresh": @3,
         @"liveInfo.duration": @NO, @"liveInfo.cardDuration": @NO, @"liveInfo.textColor": @"#FFFFFF",
         @"liveInfo.backgroundColor": @"#000000", @"liveInfo.opacity": @.64, @"liveInfo.fontSize": @13,
-        @"liveInfo.cardAppearance": @{@"alignment": @"center", @"order": @"viewersFirst", @"scale": @1.0},
+        @"liveInfo.cardAppearance": @{@"alignment": @"center", @"order": @"viewersFirst", @"scale": @1.0, @"style": @"capsule"},
         @"liveInfo.clockAppearance": @{},
         @"liveEntries.collect": @NO, @"liveEntries.collectDuration": @NO, @"liveEntries.snapToEdge": @YES, @"liveEntries.opacity": @.55
     };

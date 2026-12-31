@@ -22,6 +22,7 @@ FOUNDATION_EXPORT BOOL DY778LiveRoomAPIAvailable(Class cls);
 @property(nonatomic) BOOL clock;
 
 @property(nonatomic) BOOL compact;
+@property(nonatomic, getter=isPlainStyle) BOOL plainStyle;
 
 @property(nonatomic) CGFloat appearanceScale;
 - (void)setViewerCountString:(NSString *)text;

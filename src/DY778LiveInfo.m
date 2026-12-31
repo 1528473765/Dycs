@@ -51,7 +51,7 @@ NSString *DY778LiveElapsedText(double start) {
 @implementation DY778LiveCapsule
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self=[super initWithFrame:frame])) {
-        _appearanceScale=1;
+        _appearanceScale=1; _plainStyle=NO;
         self.userInteractionEnabled=NO; self.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.64];
         self.layer.cornerRadius=14; self.layer.cornerCurve=kCACornerCurveContinuous;
         _label=[UILabel new]; _label.textColor=UIColor.whiteColor; _label.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
@@ -73,13 +73,28 @@ NSString *DY778LiveElapsedText(double start) {
         [UIImageSymbolConfiguration configurationWithPointSize:11*scale weight:UIImageSymbolWeightSemibold]];
     [self invalidateIntrinsicContentSize]; [self setNeedsLayout];
 }
+- (void)dy_updateCapsuleBackground {
+    if (self.plainStyle) {
+        self.backgroundColor=UIColor.clearColor;
+        self.layer.cornerRadius=0;
+    } else {
+        self.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:self.compact ? .38 : .64];
+        self.layer.cornerRadius=self.bounds.size.height/2;
+    }
+}
+- (void)setPlainStyle:(BOOL)plainStyle {
+    if (_plainStyle==plainStyle) return;
+    _plainStyle=plainStyle;
+    [self dy_updateCapsuleBackground];
+    [self setNeedsLayout];
+}
 - (void)setCompact:(BOOL)compact {
     if (_compact==compact) return;
     _compact=compact;
     self.label.font=[UIFont monospacedDigitSystemFontOfSize:compact ? 9 : 12*self.appearanceScale weight:UIFontWeightSemibold];
     self.label.minimumScaleFactor=compact ? .65 : .8;
     self.symbol.hidden=compact;
-    self.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:compact ? .38 : .64];
+    [self dy_updateCapsuleBackground];
     [self invalidateIntrinsicContentSize]; [self setNeedsLayout];
 }
 - (void)setViewerCountString:(NSString *)text {
@@ -110,12 +125,14 @@ NSString *DY778LiveElapsedText(double start) {
     [super layoutSubviews];
     if (self.compact) {
         self.label.frame=CGRectInset(self.bounds,4,1);
-        self.layer.cornerRadius=self.bounds.size.height/2;
+        self.layer.cornerRadius=self.plainStyle ? 0 : self.bounds.size.height/2;
         return;
     }
     CGFloat scale=self.appearanceScale;
-    self.symbol.frame=CGRectMake(8*scale,(self.bounds.size.height-12*scale)/2,12*scale,12*scale);
-    self.label.frame=CGRectMake(24*scale,scale,MAX(scale,self.bounds.size.width-34*scale),self.bounds.size.height-2*scale);
-    self.layer.cornerRadius=self.bounds.size.height/2;
+    CGFloat textOffset=self.plainStyle ? 22*scale : 24*scale;
+    CGFloat textInset=self.plainStyle ? 26*scale : 34*scale;
+    self.symbol.frame=CGRectMake(self.plainStyle ? 4*scale : 8*scale,(self.bounds.size.height-12*scale)/2,12*scale,12*scale);
+    self.label.frame=CGRectMake(textOffset,scale,MAX(scale,self.bounds.size.width-textInset),self.bounds.size.height-2*scale);
+    self.layer.cornerRadius=self.plainStyle ? 0 : self.bounds.size.height/2;
 }
 @end

@@ -54,6 +54,12 @@
     ];
 }
 
+- (UIColor *)dy_pageBackgroundColor {
+    return DY778InterfaceStyle() == UIUserInterfaceStyleDark
+        ? UIColor.blackColor
+        : [UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
+}
+
 - (void)dy_applyAppearance {
     BOOL dark = DY778InterfaceStyle() == UIUserInterfaceStyleDark;
     if (@available(iOS 13.0, *)) {
@@ -61,8 +67,9 @@
         if (self.overrideUserInterfaceStyle != style) self.overrideUserInterfaceStyle = style;
     }
     UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
-    self.view.backgroundColor = DY778Background();
-    self.tableView.backgroundColor = DY778Background();
+    UIColor *background = [self dy_pageBackgroundColor];
+    self.view.backgroundColor = background;
+    self.tableView.backgroundColor = background;
     self.tableView.separatorColor = dark
         ? [UIColor colorWithRed:.22745098 green:.22745098 blue:.23137255 alpha:1]
         : [UIColor colorWithRed:.77647059 green:.77647059 blue:.78431373 alpha:1];
@@ -81,12 +88,20 @@
     back.accessibilityLabel = @"返回";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:back];
     self.navigationItem.hidesBackButton = YES;
+    if (self.dy_savedPreviousAppearance && self.navigationController.topViewController == self) {
+        [self dy_applyNavigationBarAppearance];
+    }
+}
+- (void)dy_applyNavigationBarAppearance {
     UINavigationBar *bar = self.navigationController.navigationBar;
     if (!bar) return;
+    BOOL dark = DY778InterfaceStyle() == UIUserInterfaceStyleDark;
+    UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
+    UIColor *background = [self dy_pageBackgroundColor];
     if (@available(iOS 13.0, *)) {
         UINavigationBarAppearance *appearance = [UINavigationBarAppearance new];
         [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor = DY778Background();
+        appearance.backgroundColor = background;
         appearance.shadowColor = UIColor.clearColor;
         appearance.titleTextAttributes = @{NSForegroundColorAttributeName: text};
         appearance.backButtonAppearance.normal.titleTextAttributes = @{NSForegroundColorAttributeName: text};
@@ -121,6 +136,7 @@
         self.dy_savedPreviousAppearance = YES;
     }
     [self dy_applyAppearance];
+    [self dy_applyNavigationBarAppearance];
     [self.tableView reloadData];
 }
 - (void)viewDidAppear:(BOOL)animated {
@@ -190,10 +206,9 @@
         slider.minimumValue = [row[@"min"] doubleValue];
         slider.maximumValue = [row[@"max"] doubleValue];
         slider.value = value;
-        slider.tintColor = DY778Accent();
+        slider.minimumTrackTintColor = DY778Accent();
         slider.accessibilityIdentifier = key;
-        slider.translatesAutoresizingMaskIntoConstraints = NO;
-        [slider.widthAnchor constraintEqualToConstant:130].active = YES;
+        slider.frame = CGRectMake(0, 0, 130, 31);
         [slider addTarget:self action:@selector(dy_sliderChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = slider;
     } else if ([kind isEqualToString:@"action"]) {

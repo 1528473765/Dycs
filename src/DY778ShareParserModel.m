@@ -745,7 +745,3 @@ NSDictionary *DY778ShareParserDailyMedia(id aweme) {
     if (!DY778ShareParserIsDailyWork(aweme)) return nil;
     return DY778ShareParserLocalMediaCommon(aweme, YES);
 }
-
-NSDictionary *DY778ShareParserLocalMedia(id aweme) {
-    return DY778ShareParserLocalMediaCommon(aweme, NO);
-}

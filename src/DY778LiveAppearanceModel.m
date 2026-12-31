@@ -6,11 +6,13 @@ NSString *const DY778LiveAppearancePreferencesKey = @"liveInfo.cardAppearance";
 NSString *const DY778LiveAppearanceAlignmentKey = @"alignment";
 NSString *const DY778LiveAppearanceOrderKey = @"order";
 NSString *const DY778LiveAppearanceScaleKey = @"scale";
+NSString *const DY778LiveAppearanceStyleKey = @"style";
 const double DY778LiveAppearanceMinimumScale = .75;
 const double DY778LiveAppearanceMaximumScale = 1.5;
 
 DY778LiveAppearance DY778LiveAppearanceDefault(void) {
-    return (DY778LiveAppearance){DY778LiveAppearanceAlignmentCenter, DY778LiveAppearanceViewersFirst, 1};
+    return (DY778LiveAppearance){DY778LiveAppearanceAlignmentCenter, DY778LiveAppearanceViewersFirst, 1,
+                                 DY778LiveAppearanceStyleCapsule};
 }
 double DY778LiveAppearanceClampScale(double scale) {
     return isfinite(scale) ? fmin(DY778LiveAppearanceMaximumScale, fmax(DY778LiveAppearanceMinimumScale, scale)) : 1;
@@ -20,6 +22,8 @@ DY778LiveAppearance DY778LiveAppearanceNormalize(DY778LiveAppearance appearance)
         appearance.alignment = DY778LiveAppearanceAlignmentCenter;
     if (appearance.order != DY778LiveAppearanceViewersFirst && appearance.order != DY778LiveAppearanceDurationFirst)
         appearance.order = DY778LiveAppearanceViewersFirst;
+    if (appearance.style != DY778LiveAppearanceStyleCapsule && appearance.style != DY778LiveAppearanceStylePlain)
+        appearance.style = DY778LiveAppearanceStyleCapsule;
     appearance.scale = DY778LiveAppearanceClampScale(appearance.scale);
     return appearance;
 }
@@ -36,6 +40,12 @@ DY778LiveAppearance DY778LiveAppearanceFromStoredValue(id value) {
         appearance.order = DY778LiveAppearanceDurationFirst;
     id scale = [value objectForKey:DY778LiveAppearanceScaleKey];
     if ([scale isKindOfClass:NSNumber.class]) appearance.scale = [scale doubleValue];
+    id style = [value objectForKey:DY778LiveAppearanceStyleKey];
+    if ([style isKindOfClass:NSNumber.class] && [style integerValue] == DY778LiveAppearanceStylePlain)
+        appearance.style = DY778LiveAppearanceStylePlain;
+    else if ([style isKindOfClass:NSString.class] &&
+             ([style isEqualToString:@"plain"] || [style isEqualToString:@"style2"]))
+        appearance.style = DY778LiveAppearanceStylePlain;
     return DY778LiveAppearanceNormalize(appearance);
 }
 NSDictionary<NSString *, id> *DY778LiveAppearanceStoredValue(DY778LiveAppearance appearance) {
@@ -44,7 +54,8 @@ NSDictionary<NSString *, id> *DY778LiveAppearanceStoredValue(DY778LiveAppearance
         appearance.alignment == DY778LiveAppearanceAlignmentRight ? @"right" : @"center";
     return @{DY778LiveAppearanceAlignmentKey: alignment,
              DY778LiveAppearanceOrderKey: appearance.order == DY778LiveAppearanceDurationFirst ? @"durationFirst" : @"viewersFirst",
-             DY778LiveAppearanceScaleKey: @(appearance.scale)};
+             DY778LiveAppearanceScaleKey: @(appearance.scale),
+             DY778LiveAppearanceStyleKey: appearance.style == DY778LiveAppearanceStylePlain ? @"plain" : @"capsule"};
 }
 DY778LiveAppearanceSize DY778LiveAppearanceCapsuleSize(double measuredTextWidth, double scale) {
     scale = DY778LiveAppearanceClampScale(scale);

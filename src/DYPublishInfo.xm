@@ -200,6 +200,10 @@ static NSString *RegionText(id model) {
 @property (nonatomic) BOOL dypi_previousNavigationBarHidden;
 @property (nonatomic, strong) UINavigationBarAppearance *dypi_previousStandardAppearance;
 @property (nonatomic, strong) UINavigationBarAppearance *dypi_previousScrollEdgeAppearance;
+@property (nonatomic, strong) UINavigationBarAppearance *dypi_previousCompactAppearance;
+@property (nonatomic, strong) UIColor *dypi_previousTintColor;
+@property (nonatomic) UIBarStyle dypi_previousBarStyle;
+@property (nonatomic) BOOL dypi_savedPreviousAppearance;
 @property (nonatomic) BOOL dypi_editingBadgeColor;
 - (instancetype)initWithHostController:(UIViewController *)hostController;
 - (void)dypi_updateAppearance;
@@ -300,6 +304,30 @@ static NSString *RegionText(id model) {
     self.navigationItem.leftBarButtonItem = backItem;
     self.navigationItem.hidesBackButton = YES;
 
+    if (self.dypi_savedPreviousAppearance && self.navigationController.topViewController == self) {
+        [self dypi_applyNavigationBarAppearance];
+    }
+}
+- (void)dypi_applyNavigationBarAppearance {
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    if (!bar) return;
+    BOOL dark = [self dypi_douyinThemeStyle] == UIUserInterfaceStyleDark;
+    UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *appearance = [UINavigationBarAppearance new];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor = dark
+            ? UIColor.blackColor
+            : [UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
+        appearance.shadowColor = UIColor.clearColor;
+        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: text};
+        appearance.backButtonAppearance.normal.titleTextAttributes = @{NSForegroundColorAttributeName: text};
+        bar.standardAppearance = appearance;
+        bar.scrollEdgeAppearance = appearance;
+        bar.compactAppearance = appearance;
+    }
+    bar.tintColor = text;
+    bar.barStyle = dark ? UIBarStyleBlack : UIBarStyleDefault;
 }
 - (void)dypi_backTapped {
     if (self.navigationController.viewControllers.count > 1) {
@@ -322,21 +350,39 @@ static NSString *RegionText(id model) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.dypi_previousNavigationBarHidden = self.navigationController.navigationBarHidden;
-    if (@available(iOS 13.0, *)) {
-        self.dypi_previousStandardAppearance = self.navigationController.navigationBar.standardAppearance;
-        self.dypi_previousScrollEdgeAppearance = self.navigationController.navigationBar.scrollEdgeAppearance;
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    if (!self.dypi_savedPreviousAppearance && bar) {
+        self.dypi_previousNavigationBarHidden = self.navigationController.navigationBarHidden;
+        if (@available(iOS 13.0, *)) {
+            self.dypi_previousStandardAppearance = bar.standardAppearance;
+            self.dypi_previousScrollEdgeAppearance = bar.scrollEdgeAppearance;
+            self.dypi_previousCompactAppearance = bar.compactAppearance;
+        }
+        self.dypi_previousTintColor = bar.tintColor;
+        self.dypi_previousBarStyle = bar.barStyle;
+        self.dypi_savedPreviousAppearance = YES;
     }
     if (self.navigationController.navigationBarHidden) {
         [self.navigationController setNavigationBarHidden:NO animated:NO];
     }
     CFPreferencesAppSynchronize(kDYPISettingsDomain);
+    [self dypi_updateAppearance];
+    [self dypi_applyNavigationBarAppearance];
 }
-- (void)viewDidDisappear:(BOOL)animated {
-    [super viewDidDisappear:animated];
-    if (@available(iOS 13.0, *)) {
-        self.navigationController.navigationBar.standardAppearance = self.dypi_previousStandardAppearance;
-        self.navigationController.navigationBar.scrollEdgeAppearance = self.dypi_previousScrollEdgeAppearance;
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // Restore only when leaving this page to Douyin's own stack; pushing a
+    // child keeps our dark navigation appearance in place.
+    if (!(self.isMovingFromParentViewController || self.isBeingDismissed)) return;
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    if (bar) {
+        if (@available(iOS 13.0, *)) {
+            if (self.dypi_previousStandardAppearance) bar.standardAppearance = self.dypi_previousStandardAppearance;
+            if (self.dypi_previousScrollEdgeAppearance) bar.scrollEdgeAppearance = self.dypi_previousScrollEdgeAppearance;
+            if (self.dypi_previousCompactAppearance) bar.compactAppearance = self.dypi_previousCompactAppearance;
+        }
+        if (self.dypi_previousTintColor) bar.tintColor = self.dypi_previousTintColor;
+        bar.barStyle = self.dypi_previousBarStyle;
     }
     [self.navigationController setNavigationBarHidden:self.dypi_previousNavigationBarHidden
                                              animated:NO];

@@ -12,6 +12,8 @@ DY778LiveAppearanceLayout DY778MeasureLiveCapsules(
     appearance = DY778LiveAppearanceNormalize(appearance);
     viewers.appearanceScale = appearance.scale;
     duration.appearanceScale = appearance.scale;
+    viewers.plainStyle = appearance.style == DY778LiveAppearanceStylePlain;
+    duration.plainStyle = appearance.style == DY778LiveAppearanceStylePlain;
     CGSize viewerSize = viewers ? viewers.intrinsicContentSize : CGSizeZero;
     CGSize durationSize = duration ? duration.intrinsicContentSize : CGSizeZero;
     return DY778LiveAppearanceComputeLayout(appearance,
@@ -86,7 +88,7 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
 @interface DY778LiveAppearanceEditor : UITableViewController
 @property(nonatomic,strong) DY778LiveAppearanceDraft *draft;
 @property(nonatomic,strong) DY778LiveAppearancePreview *preview;
-@property(nonatomic,strong) UISegmentedControl *alignmentControl, *orderControl;
+@property(nonatomic,strong) UISegmentedControl *styleControl, *alignmentControl, *orderControl;
 @property(nonatomic,strong) UISlider *scaleControl;
 @property(nonatomic,strong) UILabel *scaleLabel;
 @end
@@ -104,30 +106,34 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
     self.tableView.backgroundColor=DY778Background(); self.tableView.separatorColor=UIColor.separatorColor;
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveEditing)];
     self.preview=[[DY778LiveAppearancePreview alloc] initWithFrame:CGRectZero];
+    self.styleControl=[[UISegmentedControl alloc] initWithItems:@[@"样式一",@"样式二"]];
     self.alignmentControl=[[UISegmentedControl alloc] initWithItems:@[@"左对齐",@"居中",@"右对齐"]];
     self.orderControl=[[UISegmentedControl alloc] initWithItems:@[@"人数在上",@"时长在上"]];
     self.scaleControl=[UISlider new]; self.scaleControl.minimumValue=DY778LiveAppearanceMinimumScale;
     self.scaleControl.maximumValue=DY778LiveAppearanceMaximumScale; self.scaleControl.continuous=YES;
     self.scaleLabel=[UILabel new]; self.scaleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     self.scaleLabel.adjustsFontForContentSizeCategory=YES; self.scaleLabel.textColor=UIColor.labelColor;
+    self.styleControl.accessibilityLabel=@"卡片样式";
     self.alignmentControl.accessibilityLabel=@"胶囊对齐方式"; self.orderControl.accessibilityLabel=@"胶囊上下顺序";
     self.scaleControl.accessibilityLabel=@"胶囊大小，75% 至 150%";
+    self.styleControl.accessibilityIdentifier=@"liveAppearance.style";
     self.alignmentControl.accessibilityIdentifier=@"liveAppearance.alignment";
     self.orderControl.accessibilityIdentifier=@"liveAppearance.order";
     self.scaleControl.accessibilityIdentifier=@"liveAppearance.scale";
-    for (UIControl *control in @[self.alignmentControl,self.orderControl,self.scaleControl])
+    for (UIControl *control in @[self.styleControl,self.alignmentControl,self.orderControl,self.scaleControl])
         [control addTarget:self action:@selector(changeAppearance:) forControlEvents:UIControlEventValueChanged];
     [self refreshPreview];
 }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; DY778StyleController(self); }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return section==1 ? 2 : 1; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return section==2 ? 2 : 1; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"实时预览",@"排列方式",@"胶囊大小",@""][section];
+    return @[@"实时预览",@"卡片样式",@"排列方式",@"胶囊大小",@""][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section==0) return @"示例人数和时长，仅用于预览样式。";
-    if (section==2) return @"调整后点击右上角保存。已拖动的位置保持不变。";
+    if (section==1) return @"样式一为半透明黑色胶囊；样式二无黑色背景，只显示人数、时长和图标。";
+    if (section==3) return @"调整后点击右上角保存。已拖动的位置保持不变。";
     return nil;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)path {
@@ -138,12 +144,13 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory=YES; cell.textLabel.numberOfLines=0;
     cell.backgroundColor=DY778CardBackground(); cell.selectionStyle=UITableViewCellSelectionStyleNone;
-    if (path.section==3) {
+    if (path.section==4) {
         cell.textLabel.text=@"恢复默认样式"; cell.textLabel.textColor=DY778Accent();
         cell.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"]; cell.imageView.tintColor=DY778Accent();
         cell.selectionStyle=UITableViewCellSelectionStyleDefault; cell.accessibilityIdentifier=@"liveAppearance.reset"; return cell;
     }
-    UIView *content=path.section==0 ? self.preview : path.section==1 ? (path.row==0 ? self.alignmentControl : self.orderControl) : self.scaleControl;
+    UIView *content=path.section==0 ? self.preview : path.section==1 ? self.styleControl :
+        path.section==2 ? (path.row==0 ? self.alignmentControl : self.orderControl) : self.scaleControl;
     content.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:content];
     if (path.section==0) {
         [NSLayoutConstraint activateConstraints:@[[content.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12],
@@ -151,10 +158,11 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
             [content.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
             [content.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12]]];
     } else {
-        UILabel *label=path.section==2 ? self.scaleLabel : [UILabel new];
+        UILabel *label=path.section==3 ? self.scaleLabel : [UILabel new];
         label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody]; label.adjustsFontForContentSizeCategory=YES; label.numberOfLines=0;
         label.textColor=UIColor.labelColor; label.translatesAutoresizingMaskIntoConstraints=NO;
-        if (path.section==1) label.text=path.row==0 ? @"对齐方式" : @"上下顺序";
+        if (path.section==2) label.text=path.row==0 ? @"对齐方式" : @"上下顺序";
+        else if (path.section==1) label.text=@"样式选择";
         [cell.contentView addSubview:label];
         [NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
             [label.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
@@ -168,10 +176,11 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
-    if (path.section==3) { self.draft.appearance=DY778LiveAppearanceDefault(); [self refreshPreview]; }
+    if (path.section==4) { self.draft.appearance=DY778LiveAppearanceDefault(); [self refreshPreview]; }
 }
 - (void)refreshPreview {
     DY778LiveAppearance a=self.draft.appearance;
+    self.styleControl.selectedSegmentIndex=a.style;
     self.alignmentControl.selectedSegmentIndex=a.alignment; self.orderControl.selectedSegmentIndex=a.order;
     self.scaleControl.value=a.scale; self.scaleLabel.text=[NSString stringWithFormat:@"大小  %.0f%%",a.scale*100];
     self.scaleControl.accessibilityValue=[NSString stringWithFormat:@"%.0f%%",a.scale*100];
@@ -179,7 +188,8 @@ void DY778ApplyLiveCapsuleLayout(DY778LiveAppearanceLayout layout, DY778LiveCaps
 }
 - (void)changeAppearance:(UIControl *)sender {
     double scale=sender==self.scaleControl ? round(self.scaleControl.value*20)/20 : self.draft.appearance.scale;
-    self.draft.appearance=(DY778LiveAppearance){self.alignmentControl.selectedSegmentIndex,self.orderControl.selectedSegmentIndex,scale};
+    self.draft.appearance=(DY778LiveAppearance){self.alignmentControl.selectedSegmentIndex,self.orderControl.selectedSegmentIndex,scale,
+        (DY778LiveAppearanceStyle)self.styleControl.selectedSegmentIndex};
     [self refreshPreview];
 }
 - (void)saveEditing {
