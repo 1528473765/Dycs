@@ -10,6 +10,7 @@
 @property(nonatomic, strong) UINavigationBarAppearance *dy_previousScrollEdgeAppearance;
 @property(nonatomic, strong) UIColor *dy_previousBarTintColor;
 @property(nonatomic) UIBarStyle dy_previousBarStyle;
+@property(nonatomic) BOOL dy_savedPreviousAppearance;
 @end
 
 @implementation DYShareParserSettingsController
@@ -172,7 +173,18 @@
     if (self.navigationController.navigationBarHidden) {
         [self.navigationController setNavigationBarHidden:NO animated:NO];
     }
-    [self.tableView reloadData];
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    if (!self.dy_savedPreviousAppearance && bar) {
+        if (@available(iOS 13.0, *)) {
+            self.dy_previousStandardAppearance = bar.standardAppearance;
+            self.dy_previousScrollEdgeAppearance = bar.scrollEdgeAppearance;
+        }
+        self.dy_previousBarTintColor = bar.tintColor;
+        self.dy_previousBarStyle = bar.barStyle;
+        self.dy_savedPreviousAppearance = YES;
+    }
+    [self dy_updateAppearance];
+    [self dy_applyNavigationBarAppearance];
 }
 
 - (void)dy_applyNavigationBarAppearance {
@@ -199,19 +211,11 @@
     if (self.navigationController.navigationBarHidden) {
         [self.navigationController setNavigationBarHidden:NO animated:NO];
     }
-    UINavigationBar *bar = self.navigationController.navigationBar;
-    if (!bar) return;
-    if (@available(iOS 13.0, *)) {
-        self.dy_previousStandardAppearance = bar.standardAppearance;
-        self.dy_previousScrollEdgeAppearance = bar.scrollEdgeAppearance;
-    }
-    self.dy_previousBarTintColor = bar.tintColor;
-    self.dy_previousBarStyle = bar.barStyle;
-    [self dy_applyNavigationBarAppearance];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    if (!(self.isMovingFromParentViewController || self.isBeingDismissed)) return;
     UINavigationBar *bar = self.navigationController.navigationBar;
     if (!bar) return;
     if (@available(iOS 13.0, *)) {

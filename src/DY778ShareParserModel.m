@@ -392,6 +392,113 @@ NSDictionary *DY778ShareParserMappedResult(id json, NSString *sourceURL) {
     return [withMetadata copy];
 }
 
+static NSString *DY778ShareModelSizeFormat(double bytes) {
+    if (!isfinite(bytes) || bytes <= 0) return @"";
+    if (bytes >= 1024.0*1024.0*1024.0) return [NSString stringWithFormat:@"%.2fGB",bytes/(1024.0*1024.0*1024.0)];
+    if (bytes >= 1024.0*1024.0) return [NSString stringWithFormat:@"%.2fMB",bytes/(1024.0*1024.0)];
+    if (bytes >= 1024.0) return [NSString stringWithFormat:@"%.2fKB",bytes/1024.0];
+    return [NSString stringWithFormat:@"%.0fB",bytes];
+}
+
+static double DY778ShareModelSizeValue(id value) {
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value doubleValue];
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *text=DY778ShareModelText(value);
+        if (!text.length) return 0;
+        if ([text rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location!=NSNotFound) {
+            double number=text.doubleValue;
+            NSString *upper=text.uppercaseString;
+            if ([upper containsString:@"GB"]) return number*1024.0*1024.0*1024.0;
+            if ([upper containsString:@"MB"]) return number*1024.0*1024.0;
+            if ([upper containsString:@"KB"]) return number*1024.0;
+            return number;
+        }
+        return text.doubleValue;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (NSString *key in @[@"fileSize",@"file_size",@"dataSize",@"data_size",@"size",@"sizeBytes",@"byteSize"]) {
+            double number=DY778ShareModelSizeValue([(NSDictionary *)value objectForKey:key]);
+            if (isfinite(number) && number>0) return number;
+        }
+    }
+    return 0;
+}
+
+static NSString *DY778ShareModelSizeTextOf(id value) {
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *text=DY778ShareModelText(value);
+        if (text.length && [text rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location!=NSNotFound) return text;
+    }
+    double bytes=DY778ShareModelSizeValue(value);
+    return DY778ShareModelSizeFormat(bytes);
+}
+
+static NSString *DY778ShareModelVideoSize(id aweme) {
+    if (!aweme) return @"";
+    static NSArray<NSString *> *directPaths;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken,^{
+        directPaths=@[@"video.fileSizeText",@"video.sizeText",@"video.fileSize",@"video.file_size",
+            @"video.size",@"video.dataSize",@"video.data_size",
+            @"video.playURL.fileSize",@"video.playURL.fileSizeText",@"video.playURL.dataSize",@"video.playURL.size",
+            @"video.playUrl.fileSize",@"video.playUrl.dataSize",
+            @"video.playAddr.fileSize",@"video.playAddr.dataSize",@"video.playAddr.file_size",@"video.playAddr.data_size",
+            @"video.play_addr.file_size",@"video.play_addr.data_size",@"video.play_addr.size",
+            @"video.downloadAddr.fileSize",@"video.downloadAddr.dataSize",@"video.download_addr.data_size",
+            @"video.h264URL.fileSize",@"video.h264URL.dataSize",
+            @"playURL.fileSize",@"playURL.fileSizeText",@"playURL.dataSize",
+            @"playAddr.fileSize",@"playAddr.dataSize",@"play_addr.data_size",
+            @"downloadAddr.fileSize",@"downloadAddr.dataSize",@"download_addr.data_size"];
+    });
+    for (NSString *path in directPaths) {
+        NSString *text=DY778ShareModelSizeTextOf(DY778ShareModelValue(aweme,path));
+        if (text.length) return text;
+    }
+    NSArray *arrays=DY778ShareModelPick(aweme,@[@"video.bitrateModels",@"video.bitrateModels_origin",@"video.manualBitrateModels",
+        @"video.bitRate",@"video.bit_rate",@"bitrateModels",@"manualBitrateModels"]);
+    double maxBytes=0,maxBitrate=0;
+    if ([arrays isKindOfClass:NSDictionary.class]) arrays=[(NSDictionary *)arrays allValues];
+    if ([arrays isKindOfClass:NSArray.class]) {
+        for (id model in (NSArray *)arrays) {
+            if (!model || model==NSNull.null) continue;
+            for (NSString *path in @[@"playAddr.dataSize",@"playAddr.fileSize",@"play_addr.data_size",@"play_addr.size",
+                @"playURL.dataSize",@"playURL.fileSize",@"play_url.data_size",@"dataSize",@"data_size",@"fileSize",@"file_size",@"size"]) {
+                double bytes=DY778ShareModelSizeValue(DY778ShareModelValue(model,path));
+                if (isfinite(bytes) && bytes>maxBytes) maxBytes=bytes;
+            }
+            double bitrate=0;
+            for (NSString *path in @[@"bitrate",@"bit_rate",@"realBitrate",@"real_bitrate",@"videoBitrate"]) {
+                id value=DY778ShareModelValue(model,path);
+                if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+                    double candidate=[value doubleValue];
+                    if (isfinite(candidate) && candidate>0) { bitrate=candidate; break; }
+                }
+            }
+            if (bitrate>0 && bitrate<100000.0) bitrate*=1000.0;
+            if (bitrate>maxBitrate) maxBitrate=bitrate;
+        }
+    }
+    if (maxBytes>0) return DY778ShareModelSizeFormat(maxBytes);
+    double duration=0;
+    for (NSString *path in @[@"video.duration",@"duration",@"video.videoDuration"]) {
+        id value=DY778ShareModelValue(aweme,path);
+        if ([value respondsToSelector:@selector(doubleValue)]) {
+            double candidate=[value doubleValue];
+            if (isfinite(candidate) && candidate>0) { duration=candidate; break; }
+        }
+    }
+    if (duration>1000.0) duration/=1000.0;
+    if (maxBitrate<=0) for (NSString *path in @[@"video.bitrate",@"video.bitRate",@"video.bit_rate",@"video.realBitrate"]) {
+        id value=DY778ShareModelValue(aweme,path);
+        if ([value respondsToSelector:@selector(doubleValue)]) {
+            double candidate=[value doubleValue];
+            if (isfinite(candidate) && candidate>0) { maxBitrate=candidate; if (maxBitrate<100000.0) maxBitrate*=1000.0; break; }
+        }
+    }
+    if (maxBitrate>0 && duration>0) return DY778ShareModelSizeFormat(maxBitrate*duration/8.0);
+    return @"";
+}
+
 NSDictionary *DY778ShareParserApplyingPostMetadata(NSDictionary *result, id aweme) {
     if (![result isKindOfClass:NSDictionary.class] || ![result[@"__dy778_share_parser_v2"] boolValue] || !aweme) return result;
     NSString *nativeWork=DY778ShareModelText(DY778ShareModelPick(aweme,@[@"itemID",@"awemeId",@"aweme_id"]));
@@ -500,6 +607,21 @@ NSDictionary *DY778ShareParserApplyingPostMetadata(NSDictionary *result, id awem
         if (!DY778ShareModelText(mapped[field[0]]).length) {
             NSString *value=DY778ShareModelText(DY778ShareModelPick(aweme,field[1]));
             if (value.length) mapped[field[0]]=value;
+        }
+    }
+    if (!DY778ShareModelText(mapped[@"size"]).length) {
+        NSString *computed=DY778ShareModelVideoSize(aweme);
+        if (computed.length) mapped[@"size"]=computed;
+    }
+    if (!DY778ShareModelText(mapped[@"fps"]).length) {
+        double fps=0;
+        for (NSString *path in @[@"video.fps",@"video.frameRate",@"video.frame_rate",@"video.videoFPS",@"fps"]) {
+            id value=DY778ShareModelValue(aweme,path);
+            if ([value respondsToSelector:@selector(doubleValue)]) { double candidate=[value doubleValue]; if (isfinite(candidate) && candidate>0) { fps=candidate; break; } }
+        }
+        if (fps>1000.0) fps/=1000.0;
+        if (fps>=1.0 && fps<=240.0) {
+            mapped[@"fps"]=fabs(fps-round(fps))<0.005 ? [NSString stringWithFormat:@"%.0f",fps] : [NSString stringWithFormat:@"%.2f",fps];
         }
     }
     if (!DY778ShareModelText(mapped[@"ip"]).length) {
@@ -615,7 +737,7 @@ static NSDictionary *DY778ShareParserLocalMediaCommon(id aweme, BOOL daily) {
     if (!url.length) return [result copy];
     if (!source.length) result[@"source"]=[prefix stringByAppendingString:url];
     result[@"mediaItems"]=@[@{@"kind":@"video",@"imageURL":@"",@"videoURL":url,@"audioURL":audio ?: @"",
-        @"index":@0,@"label":daily ? @"日常作品" : @"作品",@"size":@""}];
+        @"index":@0,@"label":daily ? @"日常作品" : @"作品",@"size":(DY778ShareModelText(result[@"size"]) ?: @"")}];
     return [result copy];
 }
 

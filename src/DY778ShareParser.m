@@ -285,6 +285,7 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
 @property(nonatomic,strong) UINavigationBarAppearance *dyPreviousScrollEdgeAppearance;
 @property(nonatomic,strong) UIColor *dyPreviousTintColor;
 @property(nonatomic) UIBarStyle dyPreviousBarStyle;
+@property(nonatomic) BOOL dySavedPreviousAppearance;
 @end
 @implementation DY778ShareTextEditor
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
@@ -310,21 +311,11 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
     self.titles=ordered;
     self.tableView.dragInteractionEnabled=YES; self.tableView.dragDelegate=self; self.tableView.dropDelegate=self;
     self.tableView.backgroundColor=DY778Background(); self.tableView.separatorInset=UIEdgeInsetsMake(0,16,0,16);
+    [self dyUpdateNavigationItems];
 }
-- (void)dyApplyNavigationBarAppearance {
-    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+- (void)dyUpdateNavigationItems {
     BOOL dark=DY778InterfaceStyle()==UIUserInterfaceStyleDark;
     UIColor *text=dark?UIColor.whiteColor:UIColor.blackColor;
-    if (@available(iOS 13.0,*)) {
-        UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
-        [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor=dark?UIColor.blackColor:[UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
-        appearance.shadowColor=UIColor.clearColor;
-        appearance.titleTextAttributes=@{NSForegroundColorAttributeName:text};
-        bar.standardAppearance=appearance; bar.scrollEdgeAppearance=appearance; bar.compactAppearance=appearance;
-    }
-    bar.tintColor=text;
-    bar.barStyle=dark?UIBarStyleBlack:UIBarStyleDefault;
     UILabel *titleLabel=[UILabel new];
     titleLabel.text=self.title ?: @"配置分享栏按钮";
     titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
@@ -348,24 +339,50 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
     back.accessibilityLabel=@"返回作品解析";
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithCustomView:back];
     self.navigationItem.hidesBackButton=YES;
+    self.navigationItem.rightBarButtonItem.tintColor=text;
+}
+- (void)dyApplyNavigationBarAppearance {
+    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+    BOOL dark=DY778InterfaceStyle()==UIUserInterfaceStyleDark;
+    UIColor *text=dark?UIColor.whiteColor:UIColor.blackColor;
+    if (@available(iOS 13.0,*)) {
+        UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor=dark?UIColor.blackColor:[UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
+        appearance.shadowColor=UIColor.clearColor;
+        appearance.titleTextAttributes=@{NSForegroundColorAttributeName:text};
+        appearance.backButtonAppearance.normal.titleTextAttributes=@{NSForegroundColorAttributeName:text};
+        bar.standardAppearance=appearance; bar.scrollEdgeAppearance=appearance; bar.compactAppearance=appearance;
+    }
+    bar.tintColor=text;
+    bar.barStyle=dark?UIBarStyleBlack:UIBarStyleDefault;
+    [self dyUpdateNavigationItems];
 }
 - (void)dyBackTapped {
     if (self.navigationController.viewControllers.count>1) [self.navigationController popViewControllerAnimated:YES];
     else [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.navigationController.navigationBarHidden) [self.navigationController setNavigationBarHidden:NO animated:NO];
+    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+    if (!self.dySavedPreviousAppearance) {
+        if (@available(iOS 13.0,*)) {
+            self.dyPreviousStandardAppearance=bar.standardAppearance;
+            self.dyPreviousScrollEdgeAppearance=bar.scrollEdgeAppearance;
+        }
+        self.dyPreviousTintColor=bar.tintColor; self.dyPreviousBarStyle=bar.barStyle;
+        self.dySavedPreviousAppearance=YES;
+    }
+    [self dyApplyNavigationBarAppearance];
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (self.navigationController.navigationBarHidden) [self.navigationController setNavigationBarHidden:NO animated:NO];
-    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
-    if (@available(iOS 13.0,*)) {
-        self.dyPreviousStandardAppearance=bar.standardAppearance;
-        self.dyPreviousScrollEdgeAppearance=bar.scrollEdgeAppearance;
-    }
-    self.dyPreviousTintColor=bar.tintColor; self.dyPreviousBarStyle=bar.barStyle;
-    [self dyApplyNavigationBarAppearance];
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    if (!(self.isMovingFromParentViewController || self.isBeingDismissed)) return;
     UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
     if (@available(iOS 13.0,*)) {
         if (self.dyPreviousStandardAppearance) bar.standardAppearance=self.dyPreviousStandardAppearance;

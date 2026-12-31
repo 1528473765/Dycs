@@ -8,7 +8,10 @@ TWEAK_NAME = DYPublishInfo
 DYPublishInfo_FILES = src/DYPublishInfo.xm src/DKPublishRegion.m src/DKPublishRegionTable.m src/DYVideoInfo.m src/DYVideoBadge.m \
 	src/DY778Compat.m src/DY778AccountScope.m src/DY778ShareParser.m src/DY778ShareParserModel.m \
 	src/DY778ShareMediaSaver.m src/DY778ShareDownload.m src/DY778ShareAvatar.m src/DY778ShareAvatarSource.m \
-	src/DY778ShareMenuPolicy.m src/DY778ShareLegacyMenu.m src/DY778QuietUI.m src/DYShareParserSettings.m
+	src/DY778ShareMenuPolicy.m src/DY778ShareLegacyMenu.m src/DY778QuietUI.m src/DYShareParserSettings.m \
+	src/DYShareLiveInfoSettings.m src/DY778LiveInfo.m src/DY778LiveAppearanceModel.m src/DY778LiveAppearance.m \
+	src/DY778LivePreviewModel.m src/DY778LivePreviewSession.m src/DY778LivePreview.m \
+	src/DY778LiveClockStyle.m src/DY778LiveClock.m src/DY778LiveBridge.m
 DYPublishInfo_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 DYPublishInfo_FRAMEWORKS = UIKit Foundation AVFoundation AudioToolbox CoreMedia Photos ImageIO UniformTypeIdentifiers QuartzCore CoreGraphics
 DYPublishInfo_LIBRARIES = substrate

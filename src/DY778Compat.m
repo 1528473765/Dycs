@@ -2,6 +2,7 @@
 #import "DY778Core.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <objc/runtime.h>
 
 NSString *const DY778Version = @"1.1-7";
 NSString *const DY778BuildTime = @"";
@@ -32,7 +33,13 @@ NSDictionary *DY778DefaultValues(void) {
         @"shareParser.showVideo": @YES, @"shareParser.showCaption": @YES, @"shareParser.showViews": @YES,
         @"shareParser.showDate": @YES, @"shareParser.showIP": @YES, @"shareParser.showMusic": @YES,
         @"shareParser.showLikes": @YES, @"shareParser.showComments": @YES, @"shareParser.showFavorites": @YES,
-        @"shareParser.showShares": @YES, @"shareParser.showDownloads": @YES, @"shareParser.showRecommendations": @YES
+        @"shareParser.showShares": @YES, @"shareParser.showDownloads": @YES, @"shareParser.showRecommendations": @YES,
+        @"liveInfo.viewers": @NO, @"liveInfo.countFormat": @"compact", @"liveInfo.refresh": @3,
+        @"liveInfo.duration": @NO, @"liveInfo.cardDuration": @NO, @"liveInfo.textColor": @"#FFFFFF",
+        @"liveInfo.backgroundColor": @"#000000", @"liveInfo.opacity": @.64, @"liveInfo.fontSize": @13,
+        @"liveInfo.cardAppearance": @{@"alignment": @"center", @"order": @"viewersFirst", @"scale": @1.0},
+        @"liveInfo.clockAppearance": @{},
+        @"liveEntries.collect": @NO, @"liveEntries.collectDuration": @NO, @"liveEntries.snapToEdge": @YES, @"liveEntries.opacity": @.55
     };
 }
 
@@ -517,3 +524,86 @@ void DY778FinishProgressToast(NSString *channel, NSString *token, NSString *mess
 
 void DY778SuccessToast(NSString *message) { DY778ShowToast(@"general", message, NO, YES); }
 void DY778Toast(NSString *message) { DY778ShowToast(@"general", message, NO, NO); }
+
+NSString *DY778Identifier(id value) {
+    if ([value isKindOfClass:NSString.class]) return [value length] ? value : nil;
+    if ([value isKindOfClass:NSNumber.class]) return [value stringValue];
+    return nil;
+}
+
+void DY778StyleController(UIViewController *controller) {
+    if (!controller) return;
+    BOOL dark = DY778InterfaceStyle() == UIUserInterfaceStyleDark;
+    UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
+    controller.overrideUserInterfaceStyle = DY778InterfaceStyle();
+    controller.edgesForExtendedLayout = UIRectEdgeNone;
+    controller.view.backgroundColor = DY778Background();
+    controller.view.opaque = YES;
+    controller.view.clipsToBounds = YES;
+    controller.view.tintColor = DY778Accent();
+    controller.navigationItem.backButtonTitle = @"返回";
+    controller.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *appearance = [UINavigationBarAppearance new];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor = DY778Background();
+        appearance.shadowColor = UIColor.clearColor;
+        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: text};
+        appearance.largeTitleTextAttributes = @{NSForegroundColorAttributeName: text};
+        controller.navigationItem.standardAppearance = appearance;
+        controller.navigationItem.scrollEdgeAppearance = appearance;
+        controller.navigationItem.compactAppearance = appearance;
+    }
+    if ([controller.view isKindOfClass:UITableView.class]) {
+        UITableView *table = (UITableView *)controller.view;
+        table.backgroundColor = DY778Background();
+    }
+    [controller setNeedsStatusBarAppearanceUpdate];
+}
+
+@interface DY778CompatModalCloseTarget : NSObject
+@property(nonatomic, weak) UIViewController *controller;
+- (void)close;
+@end
+@implementation DY778CompatModalCloseTarget
+- (void)close {
+    UIViewController *controller = self.controller;
+    if (controller.navigationController.viewControllers.count > 1) [controller.navigationController popViewControllerAnimated:YES];
+    else [controller dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+void DY778PresentController(UIViewController *source, UIViewController *controller) {
+    if (!controller) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *top = DY778TopController();
+        if (!top || top.isBeingDismissed || top.isBeingPresented) return;
+        DY778StyleController(controller);
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:controller];
+        nav.overrideUserInterfaceStyle = DY778InterfaceStyle();
+        nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        BOOL dark = DY778InterfaceStyle() == UIUserInterfaceStyleDark;
+        UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
+        nav.navigationBar.tintColor = text;
+        nav.navigationBar.barStyle = dark ? UIBarStyleBlack : UIBarStyleDefault;
+        if (@available(iOS 13.0, *)) {
+            UINavigationBarAppearance *appearance = [UINavigationBarAppearance new];
+            [appearance configureWithOpaqueBackground];
+            appearance.backgroundColor = DY778Background();
+            appearance.shadowColor = UIColor.clearColor;
+            appearance.titleTextAttributes = @{NSForegroundColorAttributeName: text};
+            nav.navigationBar.standardAppearance = appearance;
+            nav.navigationBar.scrollEdgeAppearance = appearance;
+            nav.navigationBar.compactAppearance = appearance;
+        }
+        if (!controller.navigationItem.leftBarButtonItem) {
+            DY778CompatModalCloseTarget *target = [DY778CompatModalCloseTarget new];
+            target.controller = controller;
+            UIBarButtonItem *close = [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain target:target action:@selector(close)];
+            close.tintColor = text;
+            controller.navigationItem.leftBarButtonItem = close;
+            objc_setAssociatedObject(controller, "DY778CompatModalCloseTarget", target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [top presentViewController:nav animated:YES completion:nil];
+    });
+}
