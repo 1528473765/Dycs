@@ -8,6 +8,8 @@
 @property(nonatomic, copy) NSArray<NSDictionary *> *sections;
 @property(nonatomic, strong) UINavigationBarAppearance *dy_previousStandardAppearance;
 @property(nonatomic, strong) UINavigationBarAppearance *dy_previousScrollEdgeAppearance;
+@property(nonatomic, strong) UIColor *dy_previousBarTintColor;
+@property(nonatomic) UIBarStyle dy_previousBarStyle;
 @end
 
 @implementation DYShareParserSettingsController
@@ -98,20 +100,27 @@
     return UIUserInterfaceStyleDark;
 }
 
+- (UIColor *)dy_pageBackgroundColor {
+    if ([self dy_douyinThemeStyle] == UIUserInterfaceStyleDark) return [UIColor colorWithRed:0 green:0 blue:0 alpha:1];
+    return [UIColor colorWithRed:0.9490196 green:0.9490196 blue:0.96862745 alpha:1];
+}
+
+- (UIColor *)dy_primaryTextColor {
+    return [self dy_douyinThemeStyle] == UIUserInterfaceStyleDark ? UIColor.whiteColor : UIColor.blackColor;
+}
+
 - (void)dy_updateAppearance {
     UIUserInterfaceStyle style = [self dy_douyinThemeStyle];
     if (@available(iOS 13.0, *)) {
         if (self.overrideUserInterfaceStyle != style) self.overrideUserInterfaceStyle = style;
-        self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-        self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
-        self.tableView.separatorColor = UIColor.separatorColor;
-    } else {
-        BOOL dark = style == UIUserInterfaceStyleDark;
-        self.view.backgroundColor = dark ? [UIColor colorWithWhite:0.07 alpha:1.0] : [UIColor groupTableViewBackgroundColor];
-        self.tableView.backgroundColor = self.view.backgroundColor;
-        self.tableView.separatorColor = dark ? [UIColor colorWithWhite:0.24 alpha:1.0] : UIColor.lightGrayColor;
     }
+    self.view.backgroundColor = [self dy_pageBackgroundColor];
+    self.tableView.backgroundColor = [self dy_pageBackgroundColor];
+    self.tableView.separatorColor = [self dy_douyinThemeStyle] == UIUserInterfaceStyleDark
+        ? [UIColor colorWithRed:0.22745098 green:0.22745098 blue:0.23137255 alpha:1]
+        : [UIColor colorWithRed:0.77647059 green:0.77647059 blue:0.78431373 alpha:1];
     [self dy_updateNavigationBar];
+    if (self.view.window) [self dy_applyNavigationBarAppearance];
     [self.tableView reloadData];
 }
 
@@ -166,6 +175,25 @@
     [self.tableView reloadData];
 }
 
+- (void)dy_applyNavigationBarAppearance {
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    if (!bar) return;
+    BOOL dark = [self dy_douyinThemeStyle] == UIUserInterfaceStyleDark;
+    UIColor *text = dark ? UIColor.whiteColor : UIColor.blackColor;
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor = [self dy_pageBackgroundColor];
+        appearance.shadowColor = UIColor.clearColor;
+        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: text};
+        bar.standardAppearance = appearance;
+        bar.scrollEdgeAppearance = appearance;
+        bar.compactAppearance = appearance;
+    }
+    bar.tintColor = text;
+    bar.barStyle = dark ? UIBarStyleBlack : UIBarStyleDefault;
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (self.navigationController.navigationBarHidden) {
@@ -176,15 +204,10 @@
     if (@available(iOS 13.0, *)) {
         self.dy_previousStandardAppearance = bar.standardAppearance;
         self.dy_previousScrollEdgeAppearance = bar.scrollEdgeAppearance;
-        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
-        [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor = UIColor.systemGroupedBackgroundColor;
-        appearance.shadowColor = UIColor.clearColor;
-        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: UIColor.labelColor};
-        bar.standardAppearance = appearance;
-        bar.scrollEdgeAppearance = appearance;
-        bar.compactAppearance = appearance;
     }
+    self.dy_previousBarTintColor = bar.tintColor;
+    self.dy_previousBarStyle = bar.barStyle;
+    [self dy_applyNavigationBarAppearance];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -195,6 +218,8 @@
         if (self.dy_previousStandardAppearance) bar.standardAppearance = self.dy_previousStandardAppearance;
         if (self.dy_previousScrollEdgeAppearance) bar.scrollEdgeAppearance = self.dy_previousScrollEdgeAppearance;
     }
+    if (self.dy_previousBarTintColor) bar.tintColor = self.dy_previousBarTintColor;
+    bar.barStyle = self.dy_previousBarStyle;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -358,6 +383,7 @@
     if ([kind isEqualToString:@"action"]) {
         if ([key isEqualToString:@"shareParser.hiddenTitles"]) {
             UIViewController *editor = DY778ShareTextEditorController(key);
+            if (@available(iOS 13.0, *)) editor.overrideUserInterfaceStyle = [self dy_douyinThemeStyle];
             if (self.navigationController) [self.navigationController pushViewController:editor animated:YES];
             else [self presentViewController:editor animated:YES completion:nil];
         } else if ([key isEqualToString:@"shareParser.endpoint"]) {

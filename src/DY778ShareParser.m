@@ -281,11 +281,17 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
 @property(nonatomic,copy) NSArray<NSString *> *titles;
 @property(nonatomic,strong) NSMutableArray<NSString *> *customTitles;
 @property(nonatomic,strong) NSMutableSet<NSString *> *hiddenTitles;
+@property(nonatomic,strong) UINavigationBarAppearance *dyPreviousStandardAppearance;
+@property(nonatomic,strong) UINavigationBarAppearance *dyPreviousScrollEdgeAppearance;
+@property(nonatomic,strong) UIColor *dyPreviousTintColor;
+@property(nonatomic) UIBarStyle dyPreviousBarStyle;
 @end
 @implementation DY778ShareTextEditor
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.title=@"配置分享栏按钮"; self.view.backgroundColor=DY778Background();
+    [super viewDidLoad];
+    if (@available(iOS 13.0, *)) self.overrideUserInterfaceStyle = DY778InterfaceStyle();
+    self.title=@"配置分享栏按钮"; self.view.backgroundColor=DY778Background();
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addTitle)];
     NSDictionary *rules=[DY778Preferences() dictionaryForKey:@"shareParser.rulesV2"];
     NSArray *legacyTitles=DY778ShareLines(DY778String(@"shareParser.hiddenTitles"));
@@ -304,6 +310,42 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
     self.titles=ordered;
     self.tableView.dragInteractionEnabled=YES; self.tableView.dragDelegate=self; self.tableView.dropDelegate=self;
     self.tableView.backgroundColor=DY778Background(); self.tableView.separatorInset=UIEdgeInsetsMake(0,16,0,16);
+}
+- (void)dyApplyNavigationBarAppearance {
+    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+    BOOL dark=DY778InterfaceStyle()==UIUserInterfaceStyleDark;
+    UIColor *text=dark?UIColor.whiteColor:UIColor.blackColor;
+    if (@available(iOS 13.0,*)) {
+        UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor=dark?[UIColor colorWithRed:.055 green:.064 blue:.075 alpha:1]:[UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
+        appearance.shadowColor=UIColor.clearColor;
+        appearance.titleTextAttributes=@{NSForegroundColorAttributeName:text};
+        bar.standardAppearance=appearance; bar.scrollEdgeAppearance=appearance; bar.compactAppearance=appearance;
+    }
+    bar.tintColor=text;
+    bar.barStyle=dark?UIBarStyleBlack:UIBarStyleDefault;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.navigationController.navigationBarHidden) [self.navigationController setNavigationBarHidden:NO animated:NO];
+    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+    if (@available(iOS 13.0,*)) {
+        self.dyPreviousStandardAppearance=bar.standardAppearance;
+        self.dyPreviousScrollEdgeAppearance=bar.scrollEdgeAppearance;
+    }
+    self.dyPreviousTintColor=bar.tintColor; self.dyPreviousBarStyle=bar.barStyle;
+    [self dyApplyNavigationBarAppearance];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    UINavigationBar *bar=self.navigationController.navigationBar; if(!bar) return;
+    if (@available(iOS 13.0,*)) {
+        if (self.dyPreviousStandardAppearance) bar.standardAppearance=self.dyPreviousStandardAppearance;
+        if (self.dyPreviousScrollEdgeAppearance) bar.scrollEdgeAppearance=self.dyPreviousScrollEdgeAppearance;
+    }
+    if (self.dyPreviousTintColor) bar.tintColor=self.dyPreviousTintColor;
+    bar.barStyle=self.dyPreviousBarStyle;
 }
 - (void)persist {
     NSMutableArray *hidden=[NSMutableArray new];

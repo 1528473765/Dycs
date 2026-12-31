@@ -9,7 +9,7 @@ NSNotificationName const DY778PreferencesChangedNotification = @"DY778Preference
 NSNotificationName const DY778RecallChangedNotification = @"DY778RecallChanged";
 NSNotificationName const DY778RecallDetectedNotification = @"DY778RecallDetected";
 
-static NSString *const DY778CompatSuiteName = @"com.dy.publishinfo.parser";
+static NSString *const DY778CompatSuiteName = @"com.dy778.douyin";
 
 NSUserDefaults *DY778Preferences(void) {
     static NSUserDefaults *preferences;
@@ -37,7 +37,20 @@ NSDictionary *DY778DefaultValues(void) {
 }
 
 void DY778RegisterDefaults(void) {
-    [DY778Preferences() registerDefaults:DY778DefaultValues()];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSUserDefaults *preferences = DY778Preferences();
+        NSDictionary *defaults = DY778DefaultValues();
+        // 兼容早期版本写入的独立偏好域，仅在 DY778 偏好域缺省时迁移。
+        NSUserDefaults *legacy = [[NSUserDefaults alloc] initWithSuiteName:@"com.dy.publishinfo.parser"];
+        if (legacy) {
+            for (NSString *key in defaults) {
+                id value = [legacy objectForKey:key];
+                if (value && ![preferences objectForKey:key]) [preferences setObject:value forKey:key];
+            }
+        }
+        [preferences registerDefaults:defaults];
+    });
 }
 
 void DY778ResetSettings(void) {
@@ -150,12 +163,16 @@ UIUserInterfaceStyle DY778InterfaceStyle(void) {
     if ([choice isEqualToString:@"light"]) return UIUserInterfaceStyleLight;
     if ([choice isEqualToString:@"dark"]) return UIUserInterfaceStyleDark;
     Class cls = NSClassFromString(@"AWEUIThemeManager");
+    id themeManager = cls;
+    if ([cls respondsToSelector:@selector(sharedManager)]) {
+        themeManager = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedManager)) ?: cls;
+    }
+    if ([themeManager respondsToSelector:@selector(isDarkTheme)]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(themeManager, @selector(isDarkTheme)) ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    }
     SEL selector = NSSelectorFromString(@"isLightTheme");
-    Method method = class_getClassMethod(cls, selector);
-    if (method) {
-        NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)];
-        if (signature.numberOfArguments == 2 && strchr("Bc", signature.methodReturnType[0]))
-            return ((BOOL (*)(id, SEL))objc_msgSend)(cls, selector) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    if ([themeManager respondsToSelector:selector]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(themeManager, selector) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     }
     UIWindow *window = DY778ActiveWindow();
     return window.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
