@@ -12,7 +12,6 @@ static const NSInteger DYCleanModeRemove = 2;
 
 static char kDYCleanHostHiddenKey;
 static char kDYCleanOrigHiddenKey;
-static char kDYCleanRowFadedKey;
 static NSHashTable<UIView *> *gDYCleanStacks;
 static NSHashTable<UIView *> *gDYCleanEntries;
 static NSHashTable<id> *gDYCleanStickerManagers;
