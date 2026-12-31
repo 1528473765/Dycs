@@ -314,7 +314,7 @@ static void DY778CompatRemoveToast(NSString *channel, DY778CompatToastCard *card
 
 - (void)requestDismiss {
     NSString *channel = self.channel;
-    [DY778CompatRemoveToast(channel, self, YES)];
+    DY778CompatRemoveToast(channel, self, YES);
 }
 
 - (void)stopTapped {
