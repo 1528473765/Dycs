@@ -22,6 +22,7 @@ static NSHashTable<AWEDProgressStateChangeContainer *> *gDYEnhUnderlineStates;
 static NSHashTable<AWEDProgressFeedContainer *> *gDYEnhUnderlineFeeds;
 static NSHashTable<UIView *> *gDYEnhUnderlineViews;
 static NSMapTable<UIView *, UIView *> *gDYEnhPureUnderlines;
+static NSHashTable<UIView *> *gDYEnhLiveContainers;
 static __weak AWENormalModeTabBar *gDYEnhTabBar;
 
 #pragma mark - 几何
@@ -64,40 +65,10 @@ static BOOL DYEnhMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
     double width = video.width.doubleValue, height = video.height.doubleValue;
     return width <= 0 || height <= 0 || (height / width) >= kDYEnhMinFullscreenAspect;
 }
-static BOOL DYEnhViewTreeContainsClass(UIView *view, Class cls, NSUInteger depth) {
-    if (!view || !cls) return NO;
-    if ([view isKindOfClass:cls]) return YES;
-    if (depth == 0) return NO;
-    for (UIView *subview in view.subviews) {
-        if (DYEnhViewTreeContainsClass(subview, cls, depth - 1)) return YES;
-    }
-    return NO;
-}
-static BOOL DYEnhIsLivePreviewPage(UIView *view, AWEDPlayerViewController_Merge *merge) {
-    Class liveCls = NSClassFromString(@"AWELivePreStream4LayerContainerView");
-    Class cellContentCls = NSClassFromString(@"UITableViewCellContentView");
-    if (liveCls) {
-        for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
-            if ([ancestor isKindOfClass:liveCls]) return YES;
-            if (cellContentCls && [ancestor isKindOfClass:cellContentCls]) break;
-        }
-        UIView *content = DYEnhCellContentView(view);
-        if (content && DYEnhViewTreeContainsClass(content, liveCls, 4)) return YES;
-    }
-    id model = merge.model;
-    @try {
-        id live = [model valueForKey:@"isLive"];
-        if ([live respondsToSelector:@selector(boolValue)] && [live boolValue]) return YES;
-        id cellRoom = [model valueForKey:@"cellRoom"];
-        if (cellRoom && cellRoom != NSNull.null) return YES;
-    } @catch (__unused NSException *exception) {}
-    return NO;
-}
 static CGRect DYEnhVideoTargetFrame(UIView *view) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
     UIWindow *window = view.window;
     if (window && window.windowLevel != UIWindowLevelNormal) return CGRectNull;
-    if (DYEnhIsLivePreviewPage(view, (AWEDPlayerViewController_Merge *)view.nextResponder)) return CGRectNull;
     UIView *parent = view.superview;
     CGFloat width = CGRectGetWidth(parent.bounds), height = CGRectGetHeight(parent.bounds);
     if (width <= 0 || height <= 0) return CGRectNull;
@@ -166,6 +137,57 @@ static CGRect DYEnhHUDAdjustFrame(UIView *view, CGRect frame) {
     if (CGRectGetHeight(frame) <= pinned + kDYEnhGeometryTolerance) return CGRectNull;
     frame.size.height = pinned;
     return frame;
+}
+
+#pragma mark - 直播预览 HUD 抬升
+
+@interface AWELivePreStream4LayerContainerView : UIView
+@property (nonatomic, strong) UIView *controlContainer;
+@property (nonatomic, strong) UIImageView *bottomDarkWatermark;
+@end
+
+static CGRect DYEnhIdentityFrameInSuperview(UIView *view) {
+    CGRect bounds = view.bounds;
+    CGPoint center = view.center;
+    return CGRectMake(center.x - bounds.size.width * 0.5,
+                      center.y - bounds.size.height * 0.5,
+                      bounds.size.width, bounds.size.height);
+}
+
+static CGFloat DYEnhLiveChromeLift(UIView *container) {
+    NSNumber *original = DYEnhOriginalHeight(DYEnhTableForView(container));
+    UIView *contentView = DYEnhCellContentView(container);
+    if (!original || !contentView) return 0.0;
+    CGFloat fullHeight = CGRectGetHeight(contentView.bounds);
+    if (CGRectGetHeight(container.bounds) < fullHeight - kDYEnhGeometryTolerance) return 0.0;
+    return MAX(0.0, fullHeight - original.doubleValue);
+}
+
+static BOOL DYEnhLiveWatermarkNeedsLift(UIImageView *watermark, UIView *container, CGFloat lift) {
+    if (!watermark || watermark.hidden || lift <= kDYEnhGeometryTolerance) return NO;
+    CGRect frame = DYEnhIdentityFrameInSuperview(watermark);
+    CGFloat bottom = [watermark.superview convertPoint:CGPointMake(0.0, CGRectGetMaxY(frame)) toView:container].y;
+    return bottom > CGRectGetHeight(container.bounds) - lift + kDYEnhGeometryTolerance;
+}
+
+static void DYEnhSyncLiveChrome(UIView *container) {
+    if (!container) return;
+    if (!gDYEnhLiveContainers) gDYEnhLiveContainers = [NSHashTable weakObjectsHashTable];
+    [gDYEnhLiveContainers addObject:container];
+
+    CGFloat lift = DYEnhanceVideoFullscreenOn() ? DYEnhLiveChromeLift(container) : 0.0;
+    AWELivePreStream4LayerContainerView *liveContainer = (AWELivePreStream4LayerContainerView *)container;
+    UIView *controls = [liveContainer respondsToSelector:@selector(controlContainer)]
+        ? liveContainer.controlContainer : nil;
+    UIImageView *watermark = [liveContainer respondsToSelector:@selector(bottomDarkWatermark)]
+        ? liveContainer.bottomDarkWatermark : nil;
+
+    DYEnhanceSetTransform(controls, lift > kDYEnhGeometryTolerance
+        ? CGAffineTransformMakeTranslation(0.0, -lift) : CGAffineTransformIdentity);
+    BOOL liftWatermark = lift > kDYEnhGeometryTolerance
+        && DYEnhLiveWatermarkNeedsLift(watermark, container, lift);
+    DYEnhanceSetTransform(watermark, liftWatermark
+        ? CGAffineTransformMakeTranslation(0.0, -lift) : CGAffineTransformIdentity);
 }
 
 #pragma mark - 播放页背景与底栏透明
@@ -434,6 +456,7 @@ void DYEnhanceVideoRestore(void) {
         table.frame = frame;
     }
     [gDYEnhStretchedTables removeAllObjects];
+    for (UIView *container in gDYEnhLiveContainers.allObjects) DYEnhSyncLiveChrome(container);
 }
 
 #pragma mark - 全局布局钩子
@@ -592,6 +615,15 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
 %end
 %end
 
+%group DYEnhLiveChromeHooks
+%hook AWELivePreStream4LayerContainerView
+- (void)layoutSubviews {
+    %orig;
+    DYEnhSyncLiveChrome(self);
+}
+%end
+%end
+
 %group DYEnhMergeHooks
 %hook AWEDPlayerViewController_Merge
 - (void)willDisplay {
@@ -735,6 +767,7 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     gDYEnhUnderlineViews = [NSHashTable weakObjectsHashTable];
     gDYEnhUnderlineStates = [NSHashTable weakObjectsHashTable];
     gDYEnhPureUnderlines = [NSMapTable weakToWeakObjectsMapTable];
+    gDYEnhLiveContainers = [NSHashTable weakObjectsHashTable];
     gDYEnhCommentBars = [NSHashTable weakObjectsHashTable];
     gDYEnhBarBgViews = [NSHashTable weakObjectsHashTable];
     gDYEnhReplayViews = [NSHashTable weakObjectsHashTable];
@@ -743,6 +776,7 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     if (NSClassFromString(@"AWEAwemeDetailTableViewController")) %init(DYEnhDetailHooks);
     if (NSClassFromString(@"AWEDetailFeedListContainer")) %init(DYEnhDetailListHooks);
     if (NSClassFromString(@"AWELivePostWorkLiveCardLayoutDataLayer")) %init(DYEnhLiveCardHook);
+    if (NSClassFromString(@"AWELivePreStream4LayerContainerView")) %init(DYEnhLiveChromeHooks);
     if (NSClassFromString(@"AWEDPlayerViewController_Merge")) %init(DYEnhMergeHooks);
     if (NSClassFromString(@"AWEPlayVideoViewController")) %init(DYEnhPlayerBackdropHooks);
     if (NSClassFromString(@"AFDPureModePageContainerViewController")) %init(DYEnhPurePageHooks);

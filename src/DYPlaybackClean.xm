@@ -58,6 +58,11 @@ static NSString *const kDYRelatedVideoModeKey = @"playback.relatedVideoMode";
 static NSString *const kDYVideoCollectionModeKey = @"playback.videoCollectionMode";
 static NSString *const kDYHotspotModeKey = @"playback.hotspotMode";
 static NSString *const kDYAppDownloadModeKey = @"playback.appDownloadMode";
+static NSString *const kDYBottomMasterKey = @"playback.allBottomBarsMode";
+static NSString *const kDYBottomTransparentKey = @"playback.bottomBarTransparent";
+static NSString *const kDYBottomCatalogKey = @"playback.bottomCatalog.entries";
+static NSString *const kDYBottomModePrefix = @"playback.bottomMode.";
+static NSString *const kDYBottomNamePrefix = @"playback.bottomName.";
 
 static NSInteger DYCleanModeFor(NSString *key) {
     if (!key.length) return DYCleanModeShow;
@@ -92,6 +97,8 @@ static UIView *DYCleanRowForView(UIView *view) {
 static id DYCleanRowElement(UIView *row) {
     return DYCleanIsKind(row, @"AWEBaseElementView") ? DYCleanValue(row, @"element") : nil;
 }
+
+static UIViewController *DYCleanPlayInteractionControllerForView(UIView *view);
 
 static void DYCleanApplyManagedHidden(UIView *view, NSInteger mode) {
     if (!view) return;
@@ -236,13 +243,190 @@ static NSString *DYCleanKeyForSubview(UIView *view) {
     return found;
 }
 
+#pragma mark - 底部相关栏目目录
+
+static char kDYBottomBackgroundColorKey;
+
+static NSString *DYBottomEncodeIdentifier(NSString *identifier) {
+    static NSCharacterSet *allowed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        allowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"];
+    });
+    NSString *encoded = [identifier stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    return encoded.length ? encoded : identifier;
+}
+
+static NSString *DYBottomLegacyTitle(NSString *legacy) {
+    static NSDictionary<NSString *, NSString *> *titles;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        titles = @{
+            kDYRelatedSearchModeKey: @"相关搜索",
+            kDYRelatedVideoModeKey: @"相关视频",
+            kDYVideoCollectionModeKey: @"视频合集",
+            kDYHotspotModeKey: @"热点",
+            kDYAppDownloadModeKey: @"应用下载引导",
+        };
+    });
+    return legacy.length ? titles[legacy] : nil;
+}
+
+static NSArray<NSDictionary *> *DYBottomCatalogEntries(void) {
+    NSArray *stored = [DY778Preferences() arrayForKey:kDYBottomCatalogKey];
+    if ([stored isKindOfClass:NSArray.class]) {
+        NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+        for (id item in stored) {
+            if ([item isKindOfClass:NSDictionary.class] && DYCleanString(item, @"id")) [entries addObject:item];
+        }
+        return entries;
+    }
+    NSArray *seeded = @[
+        @{@"id": @"seed:relatedSearch", @"legacy": kDYRelatedSearchModeKey, @"raw": @"相关搜索", @"group": @0},
+        @{@"id": @"seed:relatedVideo", @"legacy": kDYRelatedVideoModeKey, @"raw": @"相关视频", @"group": @0},
+        @{@"id": @"seed:videoCollection", @"legacy": kDYVideoCollectionModeKey, @"raw": @"视频合集", @"group": @0},
+        @{@"id": @"seed:hotspot", @"legacy": kDYHotspotModeKey, @"raw": @"热点", @"group": @0},
+        @{@"id": @"seed:appDownload", @"legacy": kDYAppDownloadModeKey, @"raw": @"应用下载引导", @"group": @0},
+    ];
+    DY778Set(kDYBottomCatalogKey, seeded);
+    return seeded;
+}
+
+static void DYBottomSaveCatalog(NSArray<NSDictionary *> *entries) {
+    DY778Set(kDYBottomCatalogKey, entries ?: @[]);
+}
+
+static NSString *DYBottomIdentifierForRow(UIView *row) {
+    id element = DYCleanRowElement(row);
+    if (!element) return nil;
+    NSString *identifier = DYCleanString(element, @"identifier");
+    if (!identifier.length) identifier = NSStringFromClass([element class]);
+    return identifier;
+}
+
+static NSString *DYBottomRawTitleForRow(UIView *row, NSString *identifier, NSString *legacy) {
+    NSString *legacyTitle = DYBottomLegacyTitle(legacy);
+    if (legacyTitle.length) return legacyTitle;
+
+    id element = DYCleanRowElement(row);
+    if (DYCleanIsKind(element, @"AWETemplateNewBottomElement")) {
+        id manager = DYCleanValue(element, @"providerManager");
+        id provider = DYCleanValue(manager, @"currentProvider");
+        id bar = DYCleanValue(provider, @"barModel");
+        NSString *title = DYCleanString(bar, @"name");
+        if (!title.length) title = DYCleanString(DYCleanValue(bar, @"title"), @"text");
+        if (!title.length) title = DYCleanString(DYCleanValue(bar, @"mainContent"), @"text");
+        if (title.length) return title;
+    }
+    return identifier.length ? identifier : @"底部栏目";
+}
+
+static NSString *DYBottomModeKeyForIdentifier(NSString *identifier, NSString *legacy) {
+    if (legacy.length) return legacy;
+    if (!identifier.length) return nil;
+    return [kDYBottomModePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+}
+
+static NSString *DYBottomEntryModeKey(NSDictionary *entry) {
+    return DYBottomModeKeyForIdentifier(DYCleanString(entry, @"id"), DYCleanString(entry, @"legacy"));
+}
+
+static NSString *DYBottomEntryTitle(NSDictionary *entry) {
+    NSString *identifier = DYCleanString(entry, @"id");
+    NSString *legacy = DYCleanString(entry, @"legacy");
+    NSString *custom = nil;
+    if (identifier.length) {
+        NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+        custom = DYCleanString(DY778Preferences(), nameKey);
+    }
+    return custom ?: DYBottomLegacyTitle(legacy) ?: DYCleanString(entry, @"raw") ?: identifier;
+}
+
+static BOOL DYBottomStackIsBottom(UIView *stack) {
+    UIViewController *controller = DYCleanPlayInteractionControllerForView(stack);
+    return controller && controller.bottomContainerView == stack;
+}
+
+static void DYBottomRecordRow(UIView *row) {
+    if (!row.window || row.hidden || row.alpha < 0.01) return;
+    if (DYCleanModeFor(kDYBottomMasterKey) != DYCleanModeShow) return;
+
+    NSString *legacy = DYCleanKeyForRow(row);
+    NSString *identifier = DYBottomIdentifierForRow(row);
+    if (!identifier.length) return;
+
+    CGRect rowRect = [row convertRect:row.bounds toView:nil];
+    if (!CGRectIntersectsRect(row.window.bounds, rowRect)) return;
+
+    NSArray<NSDictionary *> *entries = DYBottomCatalogEntries();
+    for (NSDictionary *entry in entries) {
+        if ([DYCleanString(entry, @"id") isEqualToString:identifier]) return;
+        if (legacy.length && [DYCleanString(entry, @"legacy") isEqualToString:legacy]) return;
+    }
+
+    NSString *raw = DYBottomRawTitleForRow(row, identifier, legacy);
+    NSMutableArray<NSDictionary *> *updated = [entries mutableCopy];
+    NSMutableDictionary *record = [@{@"id": identifier, @"raw": raw ?: identifier, @"group": @0} mutableCopy];
+    if (legacy.length) record[@"legacy"] = legacy;
+    [updated addObject:record];
+    DYBottomSaveCatalog(updated);
+}
+
+static NSInteger DYBottomRowMode(UIView *row, NSString **modeKey) {
+    NSString *legacy = DYCleanKeyForRow(row);
+    NSString *identifier = DYBottomIdentifierForRow(row);
+    NSString *key = DYBottomModeKeyForIdentifier(identifier, legacy);
+    if (modeKey) *modeKey = key;
+
+    NSInteger master = DYCleanModeFor(kDYBottomMasterKey);
+    if (master != DYCleanModeShow) return master;
+    return key ? DYCleanModeFor(key) : DYCleanModeShow;
+}
+
+static BOOL DYBottomColorVisible(UIColor *color) {
+    return color && CGColorGetAlpha(color.CGColor) > 0.0;
+}
+
+static BOOL DYBottomViewIsBackdrop(UIView *view) {
+    if (!DYBottomColorVisible(view.backgroundColor)) return NO;
+    if (view.subviews.count || [view respondsToSelector:@selector(attributedText)]) return YES;
+    for (UIView *sibling in view.superview.subviews) {
+        if (sibling == view || sibling.hidden || CGRectIsEmpty(sibling.bounds)) continue;
+        if (CGRectContainsPoint(view.frame, sibling.center)) return YES;
+    }
+    return NO;
+}
+
+static void DYBottomSyncBackgrounds(UIView *view, BOOL transparent) {
+    if (!view) return;
+    if (transparent) {
+        if (DYBottomViewIsBackdrop(view)) {
+            if (!objc_getAssociatedObject(view, &kDYBottomBackgroundColorKey)) {
+                objc_setAssociatedObject(view, &kDYBottomBackgroundColorKey,
+                    view.backgroundColor ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (![view.backgroundColor isEqual:UIColor.clearColor]) view.backgroundColor = UIColor.clearColor;
+        }
+    } else {
+        id original = objc_getAssociatedObject(view, &kDYBottomBackgroundColorKey);
+        if (original) {
+            if ([view.backgroundColor isEqual:UIColor.clearColor]) {
+                view.backgroundColor = original == NSNull.null ? nil : (UIColor *)original;
+            }
+            objc_setAssociatedObject(view, &kDYBottomBackgroundColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    for (UIView *subview in view.subviews) DYBottomSyncBackgrounds(subview, transparent);
+}
+
 #pragma mark - 应用
 
-static UIView *DYCleanPlayInteractionControllerForView(UIView *view) {
+static UIViewController *DYCleanPlayInteractionControllerForView(UIView *view) {
     Class cls = NSClassFromString(@"AWEPlayInteractionViewController");
     if (!cls) return nil;
     for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:cls]) return (UIView *)responder;
+        if ([responder isKindOfClass:cls]) return (UIViewController *)responder;
     }
     return nil;
 }
@@ -253,11 +437,21 @@ void DYPlaybackCleanApplyStack(UIView *stack) {
     if (!gDYCleanStacks) gDYCleanStacks = [NSHashTable weakObjectsHashTable];
     [gDYCleanStacks addObject:stack];
     UIStackView *stackView = (UIStackView *)stack;
+    UIViewController *controller = DYCleanPlayInteractionControllerForView(stack);
+    BOOL isBottomStack = controller && controller.bottomContainerView == stack;
     for (UIView *row in stackView.arrangedSubviews) {
         id element = DYCleanRowElement(row);
         if (!element) continue;
-        NSString *key = DYCleanKeyForRow(row);
-        if (key) DYCleanApplyRow(row, key);
+        if (isBottomStack) {
+            DYBottomRecordRow(row);
+            NSString *modeKey = nil;
+            NSInteger mode = DYBottomRowMode(row, &modeKey);
+            DYCleanApplyRow(row, mode);
+            DYBottomSyncBackgrounds(row, DY778Bool(kDYBottomTransparentKey));
+        } else {
+            NSString *key = DYCleanKeyForRow(row);
+            if (key) DYCleanApplyRow(row, DYCleanModeFor(key));
+        }
         DYCleanEnumerateTagSubviews(element, ^(UIView *view, NSString *subKey) {
             DYCleanApplyManagedHidden(view, DYCleanModeFor(subKey));
         });
@@ -343,6 +537,109 @@ static AWESettingItemModel *DYCleanChoiceItem(NSString *key, NSString *title) {
     });
 }
 
+static NSString *DYBottomCatalogSummary(void) {
+    NSInteger master = DYCleanModeFor(kDYBottomMasterKey);
+    NSArray<NSString *> *names = @[@"显示", @"隐藏", @"移除"];
+    NSString *summary = names[MIN(2, MAX(0, master))];
+    NSInteger adjusted = 0;
+    for (NSDictionary *entry in DYBottomCatalogEntries()) {
+        NSString *key = DYBottomEntryModeKey(entry);
+        if (key.length && DYCleanModeFor(key) != DYCleanModeShow) adjusted++;
+    }
+    return adjusted ? [NSString stringWithFormat:@"%@ · 独立调整 %ld 项", summary, (long)adjusted] : summary;
+}
+
+static void DYBottomRefreshVisibleTitles(UIViewController *page) {
+    if (!page) return;
+    NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in DYBottomCatalogEntries()) {
+        NSString *key = DYBottomEntryModeKey(entry);
+        if (key.length) titles[key] = DYBottomEntryTitle(entry);
+    }
+    @try {
+        id viewModel = [page valueForKey:@"viewModel"];
+        for (id section in [viewModel valueForKey:@"sectionDataArray"]) {
+            for (id item in [section valueForKey:@"itemArray"]) {
+                NSString *identifier = [item valueForKey:@"identifier"];
+                NSString *title = [identifier isKindOfClass:NSString.class] ? titles[identifier] : nil;
+                if (title) [item setValue:title forKey:@"title"];
+            }
+        }
+    } @catch (__unused NSException *exception) {}
+    DYNativeSettingsRefreshPage(page);
+}
+
+static void DYBottomPresentRename(UIViewController *presenter) {
+    NSArray<NSDictionary *> *entries = DYBottomCatalogEntries();
+    if (!presenter || !entries.count) return;
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"重命名已收录类型"
+        message:@"选择要重命名的底部栏目。" preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSDictionary *entry in entries) {
+        NSString *identifier = DYCleanString(entry, @"id");
+        NSString *currentTitle = DYBottomEntryTitle(entry);
+        [sheet addAction:[UIAlertAction actionWithTitle:currentTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            UIAlertController *input = [UIAlertController alertControllerWithTitle:@"重命名类型"
+                message:currentTitle preferredStyle:UIAlertControllerStyleAlert];
+            [input addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+                NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+                textField.text = DYCleanString(DY778Preferences(), nameKey);
+                textField.placeholder = currentTitle;
+                textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+            }];
+            [input addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [input addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *saveAction) {
+                NSString *name = [input.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                NSString *nameKey = [kDYBottomNamePrefix stringByAppendingString:DYBottomEncodeIdentifier(identifier)];
+                DY778Set(nameKey, name ?: @"");
+                DYBottomRefreshVisibleTitles(presenter);
+            }]];
+            [presenter presentViewController:input animated:YES completion:nil];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+    if (popover) {
+        popover.sourceView = presenter.view;
+        popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+    }
+    [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+static UIViewController *DYCreateBottomCatalogSettingsController(void) {
+    NSMutableArray *entryItems = [NSMutableArray array];
+    for (NSDictionary *entry in DYBottomCatalogEntries()) {
+        NSString *key = DYBottomEntryModeKey(entry);
+        NSString *title = DYBottomEntryTitle(entry);
+        if (key.length && title.length) [entryItems addObject:DYCleanChoiceItem(key, title)];
+    }
+
+    NSMutableArray *masterItems = [NSMutableArray array];
+    [masterItems addObject:DYCleanChoiceItem(kDYBottomMasterKey, @"全部底栏相关")];
+    [masterItems addObject:DYNativeSettingsMakeSwitch(kDYBottomTransparentKey, @"底部相关背景透明",
+        DY778Bool(kDYBottomTransparentKey), ^(BOOL isOn) {
+            DY778Set(kDYBottomTransparentKey, @(isOn));
+            DYPlaybackCleanRefresh();
+        })];
+
+    NSMutableArray *sections = [NSMutableArray array];
+    [sections addObject:DYNativeSettingsMakeSection(@"统一设置",
+        @"顶部选择隐藏或移除时，下面所有分区一起生效并暂停收录，恢复显示后按各项原选择处理。", masterItems)];
+    if (entryItems.count) {
+        [sections addObject:DYNativeSettingsMakeSection(@"已收录类型", nil, entryItems)];
+        NSArray *nameItems = @[
+            DYNativeSettingsMakeAction(@"playback.bottomRename", @"重命名已收录类型", nil, ^(UIViewController *presenter) {
+                DYBottomPresentRename(presenter);
+            })
+        ];
+        [sections addObject:DYNativeSettingsMakeSection(@"名称", nil, nameItems)];
+    }
+
+    NSString *note = @"浏览作品时自动收录遇到的类型；未遇到的类型不会出现在列表中。";
+    if (!entryItems.count) note = [@"尚未收录类型，先浏览带有相关栏目的作品，再回到这里配置。\n" stringByAppendingString:note];
+    return DYNativeSettingsPageFromSections(@"底部相关栏目", sections);
+}
+
 UIViewController *DYCreatePlaybackCleanSettingsController(void) {
     NSArray *playbackItems = @[
         DYCleanChoiceItem(kDYFullscreenModeKey, @"全屏观看"),
@@ -370,19 +667,20 @@ UIViewController *DYCreatePlaybackCleanSettingsController(void) {
         DYCleanChoiceItem(kDYMusicInfoModeKey, @"文案下方“去汽水听”"),
         DYCleanChoiceItem(kDYQuickReplyModeKey, @"私信回复栏")
     ];
-    NSArray *bottomItems = @[
-        DYCleanChoiceItem(kDYRelatedSearchModeKey, @"相关搜索"),
-        DYCleanChoiceItem(kDYRelatedVideoModeKey, @"相关视频"),
-        DYCleanChoiceItem(kDYVideoCollectionModeKey, @"视频合集"),
-        DYCleanChoiceItem(kDYHotspotModeKey, @"热点"),
-        DYCleanChoiceItem(kDYAppDownloadModeKey, @"下载引导")
+    NSArray *catalogItems = @[
+        DYNativeSettingsMakeAction(@"playback.bottomCatalog", @"底部相关栏目", DYBottomCatalogSummary(), ^(UIViewController *presenter) {
+            UIViewController *page = DYCreateBottomCatalogSettingsController();
+            if (!page) return;
+            if (presenter.navigationController) [presenter.navigationController pushViewController:page animated:YES];
+            else [presenter presentViewController:page animated:YES completion:nil];
+        })
     ];
     NSArray *sections = @[
         DYNativeSettingsMakeSection(@"播放页元素", @"显示 / 隐藏 / 移除：隐藏保留占位和点击，移除不占位且不响应点击。", playbackItems),
+        DYNativeSettingsMakeSection(@"栏目管理", nil, catalogItems),
         DYNativeSettingsMakeSection(@"文案上方", nil, aboveItems),
         DYNativeSettingsMakeSection(@"昵称右侧", nil, rightItems),
-        DYNativeSettingsMakeSection(@"文案下方", nil, belowItems),
-        DYNativeSettingsMakeSection(@"底部栏目", nil, bottomItems)
+        DYNativeSettingsMakeSection(@"文案下方", nil, belowItems)
     ];
     return DYNativeSettingsPageFromSections(@"播放页精简", sections);
 }
@@ -456,6 +754,17 @@ UIViewController *DYCreatePlaybackCleanSettingsController(void) {
 %end
 %end
 
+%group DYCleanDisplayHooks
+%hook AWEPlayInteractionViewController
+- (void)setIsDisplaying:(BOOL)displaying {
+    %orig;
+    if (!displaying) return;
+    UIView *bottom = self.bottomContainerView;
+    if ([bottom isKindOfClass:NSClassFromString(@"AWEElementStackView")]) DYPlaybackCleanApplyStack(bottom);
+}
+%end
+%end
+
 %group DYCleanTopicHooks
 %hook AWENewHashtagStickerDisplayHandler
 + (BOOL)canDisplaySticker:(id)sticker {
@@ -488,4 +797,5 @@ UIViewController *DYCreatePlaybackCleanSettingsController(void) {
         && NSClassFromString(@"AWEFeedStickerDisplayManager")) {
         %init(DYCleanTopicHooks);
     }
+    if (NSClassFromString(@"AWEPlayInteractionViewController")) %init(DYCleanDisplayHooks);
 }
