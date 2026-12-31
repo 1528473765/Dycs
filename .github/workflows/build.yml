@@ -49,10 +49,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          brew install ldid
+          case "$(uname -m)" in
+            arm64) LDID_ASSET="ldid_macosx_arm64" ;;
+            *) LDID_ASSET="ldid_macosx_x86_64" ;;
+          esac
 
-          command -v ldid
-          ldid -h || true
+          mkdir -p "$RUNNER_TEMP/bin"
+
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/${LDID_ASSET}" \
+            -o "$RUNNER_TEMP/bin/ldid"
+
+          chmod +x "$RUNNER_TEMP/bin/ldid"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+          "$RUNNER_TEMP/bin/ldid" -h || true
 
       - name: Build dylib
         shell: bash
