@@ -1,22 +1,26 @@
-// 原画播放（参考抖音优化的长按面板入口）：视频长按面板新增「原画播放」，点击后手动切换到最高码率（原画）源播放。
+// 原画播放：在抖音原生长按面板注入「原画播放」，点击后在原播放器内核内直接切换原画播放源。
+// 机制对照抖音优化：
+// 1. BDSimUniPlayer：创建新的 BDSimPlayerSource（原画 MP4 直链 + 独立 urlKey + ownPlayerPlayWithURLs + 清除 dash 标记），
+//    调用 rebuildEngineWithSource:instConfig: 并重新 prepareToPlay/play；
+// 2. TTVideoEngine：调用 _needStopBeforePlayerWithPlaySource: 与 setPlaySource:（TTVideoEnginePlayUrlsSource），再 prepareToPlay/play；
+// 3. 顶部蓝色 checkmark.circle 胶囊提示「正在准备原画…」→「当前播放：宽 × 高」，超时未生效则自动恢复原播放源。
 #import "DYEnhancementsInternal.h"
 #import "DY778Core.h"
+#import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <math.h>
 
 static char kDYOrigGroupMarkerKey;
-static id DYOrigForcedVideoModel = nil;
-static id DYOrigForcedBSModel = nil;
+static NSObject *gDYOrigLockObj = nil;
 
-@interface DYOrigPlayerController : UIViewController
-- (instancetype)initWithURL:(NSURL *)url startTime:(double)startTime;
-@end
-
-static void DYOrigPlayAweme(id aweme);
-static void DYOrigDismissLongPressPanel(void);
-static void DYOrigPresentFallback(NSString *urlString, double startTime);
+static NSObject *DYOrigSharedLock(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ gDYOrigLockObj = [NSObject new]; });
+    return gDYOrigLockObj;
+}
 
 #pragma mark - 基础工具
 
@@ -27,35 +31,189 @@ static id DYOrigCallObject(id obj, NSString *selectorName) {
     return ((id (*)(id, SEL))objc_msgSend)(obj, selector);
 }
 
-static id DYOrigReadValue(id obj, NSString *key) {
+static void DYOrigCallVoid0(id obj, NSString *selectorName) {
+    if (!obj || selectorName.length == 0) return;
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:selector]) return;
+    ((void (*)(id, SEL))objc_msgSend)(obj, selector);
+}
+
+static void DYOrigCallVoidObj(id obj, NSString *selectorName, id arg) {
+    if (!obj || selectorName.length == 0) return;
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:selector]) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(obj, selector, arg);
+}
+
+static void DYOrigCallVoidObjObj(id obj, NSString *selectorName, id arg1, id arg2) {
+    if (!obj || selectorName.length == 0) return;
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:selector]) return;
+    ((void (*)(id, SEL, id, id))objc_msgSend)(obj, selector, arg1, arg2);
+}
+
+static void DYOrigCallSeekTime(id obj, NSString *selectorName, double seconds) {
+    if (!obj || selectorName.length == 0) return;
+    SEL selector = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:selector]) return;
+    ((void (*)(id, SEL, double, id))objc_msgSend)(obj, selector, seconds, nil);
+}
+
+static id DYOrigKVC(id obj, NSString *key) {
     if (!obj || key.length == 0) return nil;
     @try {
-        if ([obj respondsToSelector:NSSelectorFromString(key)]) return [obj valueForKey:key];
+        return [obj valueForKey:key];
+    } @catch (NSException *exception) {
+        (void)exception;
+        return nil;
+    }
+}
+
+static void DYOrigSetKVC(id obj, NSString *key, id value) {
+    if (!obj || key.length == 0) return;
+    @try {
+        [obj setValue:value forKey:key];
     } @catch (NSException *exception) {
         (void)exception;
     }
-    return nil;
+}
+
+static id DYOrigProp(id obj, NSString *selectorName) {
+    id v = DYOrigCallObject(obj, selectorName);
+    if (v) return v;
+    return DYOrigKVC(obj, selectorName);
 }
 
 static NSNumber *DYOrigNumberValue(id obj, NSString *key) {
-    id value = DYOrigReadValue(obj, key);
+    id value = DYOrigProp(obj, key);
     if ([value isKindOfClass:NSNumber.class]) return (NSNumber *)value;
     if ([value isKindOfClass:NSString.class]) return @([(NSString *)value doubleValue]);
     return nil;
 }
 
-static BOOL DYOrigSameBSModel(id a, id b) {
-    if (!a || !b) return NO;
-    if (a == b) return YES;
-    NSString *ga = DYOrigReadValue(a, @"gearName");
-    NSString *gb = DYOrigReadValue(b, @"gearName");
-    if ([ga isKindOfClass:NSString.class] && [gb isKindOfClass:NSString.class] && [ga isEqualToString:gb]) {
-        NSNumber *ba = DYOrigNumberValue(a, @"bitrate");
-        NSNumber *bb = DYOrigNumberValue(b, @"bitrate");
-        if (ba && bb && [ba isEqualToNumber:bb]) return YES;
-    }
-    return NO;
+static double DYOrigDoubleCall(id obj, NSString *selectorName) {
+    if (!obj) return 0;
+    SEL sel = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:sel]) return 0;
+    double v = ((double (*)(id, SEL))objc_msgSend)(obj, sel);
+    if (!isfinite(v)) return 0;
+    return v;
 }
+
+static BOOL DYOrigBoolCall(id obj, NSString *selectorName) {
+    if (!obj) return NO;
+    SEL sel = NSSelectorFromString(selectorName);
+    if (![obj respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static NSString *DYOrigAwemeID(id aweme) {
+    NSString *s = DY778Identifier(DYOrigCallObject(aweme, @"itemID"));
+    if (!s.length) s = DY778Identifier(DYOrigCallObject(aweme, @"awemeId"));
+    return s;
+}
+
+static NSString *DYOrigContainerAwemeID(id container) {
+    if (!container) return nil;
+    id m = DYOrigProp(container, @"model");
+    if (!m || m == NSNull.null) m = DYOrigProp(container, @"awemeModel");
+    if (!m || m == NSNull.null) return nil;
+    return DYOrigAwemeID(m);
+}
+
+#pragma mark - 顶部蓝勾胶囊提示（与抖音优化效果一致）
+
+static UIView *gDYOrigCapsuleView = nil;
+static UIImageView *gDYOrigCapsuleIcon = nil;
+static UILabel *gDYOrigCapsuleLabel = nil;
+static NSUInteger gDYOrigCapsuleToken = 0;
+
+static void DYOrigLayoutCapsule(void) {
+    if (!gDYOrigCapsuleView || !gDYOrigCapsuleLabel || !gDYOrigCapsuleIcon) return;
+    NSString *text = gDYOrigCapsuleLabel.text ?: @"";
+    CGSize textSize = [text sizeWithAttributes:@{NSFontAttributeName: gDYOrigCapsuleLabel.font}];
+    CGFloat textW = ceil(textSize.width) + 2.0;
+    CGFloat leftPad = 13.0;
+    CGFloat iconSize = 19.0;
+    CGFloat gap = 7.0;
+    CGFloat rightPad = 16.0;
+    CGFloat height = 38.0;
+    CGFloat width = leftPad + iconSize + gap + textW + rightPad;
+
+    gDYOrigCapsuleIcon.frame = CGRectMake(leftPad, (height - iconSize) / 2.0, iconSize, iconSize);
+    gDYOrigCapsuleLabel.frame = CGRectMake(leftPad + iconSize + gap, 0, textW, height);
+
+    UIView *superview = gDYOrigCapsuleView.superview;
+    UIWindow *window = superview.window;
+    if (!window && [superview isKindOfClass:UIWindow.class]) window = (UIWindow *)superview;
+    if (!window) window = DY778ActiveWindow();
+    if (!window) return;
+    CGFloat winW = window.bounds.size.width;
+    CGFloat topInset = window.safeAreaInsets.top;
+    CGFloat topY = topInset > 20.0 ? (topInset + 42.0) : 80.0;
+    gDYOrigCapsuleView.frame = CGRectMake(floor((winW - width) / 2.0), topY, width, height);
+    gDYOrigCapsuleView.layer.cornerRadius = height / 2.0;
+}
+
+static void DYOrigShowCapsule(NSString *text, NSTimeInterval holdSeconds) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (text.length == 0) return;
+        UIWindow *window = DY778ActiveWindow();
+        if (!window) return;
+        if (!gDYOrigCapsuleView) {
+            UIView *pill = [[UIView alloc] init];
+            pill.userInteractionEnabled = NO;
+            pill.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.86];
+            pill.clipsToBounds = YES;
+            pill.layer.zPosition = 99999;
+
+            UIImage *img = [UIImage systemImageNamed:@"checkmark.circle"];
+            img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            UIImageView *icon = [[UIImageView alloc] initWithImage:img];
+            icon.tintColor = [UIColor colorWithRed:0.36 green:0.69 blue:1.0 alpha:1.0];
+            icon.contentMode = UIViewContentModeScaleAspectFit;
+            [pill addSubview:icon];
+
+            UILabel *label = [[UILabel alloc] init];
+            label.textColor = UIColor.whiteColor;
+            label.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+            [pill addSubview:label];
+
+            gDYOrigCapsuleView = pill;
+            gDYOrigCapsuleIcon = icon;
+            gDYOrigCapsuleLabel = label;
+        }
+        if (gDYOrigCapsuleView.superview != window) {
+            [gDYOrigCapsuleView removeFromSuperview];
+            [window addSubview:gDYOrigCapsuleView];
+        } else {
+            [window bringSubviewToFront:gDYOrigCapsuleView];
+        }
+        gDYOrigCapsuleLabel.text = text;
+        DYOrigLayoutCapsule();
+
+        gDYOrigCapsuleToken += 1;
+        NSUInteger token = gDYOrigCapsuleToken;
+        if (gDYOrigCapsuleView.alpha < 0.99) {
+            [UIView animateWithDuration:0.2 animations:^{ gDYOrigCapsuleView.alpha = 1.0; }];
+        } else {
+            gDYOrigCapsuleView.alpha = 1.0;
+        }
+        if (holdSeconds > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (token != gDYOrigCapsuleToken || !gDYOrigCapsuleView) return;
+                [UIView animateWithDuration:0.25 animations:^{
+                    gDYOrigCapsuleView.alpha = 0.0;
+                } completion:^(BOOL finished) {
+                    (void)finished;
+                    if (token == gDYOrigCapsuleToken) [gDYOrigCapsuleView removeFromSuperview];
+                }];
+            });
+        }
+    });
+}
+
+#pragma mark - 原画 URL 候选收集
 
 static void DYOrigAppendURLStrings(id value, NSMutableArray<NSString *> *urls) {
     if (!value || value == NSNull.null) return;
@@ -69,13 +227,25 @@ static void DYOrigAppendURLStrings(id value, NSMutableArray<NSString *> *urls) {
         if (text.length > 3 && ![urls containsObject:text]) [urls addObject:text];
         return;
     }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = (NSDictionary *)value;
+        for (NSString *key in @[@"url_list", @"urlList", @"URLList", @"originURLList", @"play_url"]) {
+            id nested = dict[key];
+            if (nested) {
+                NSUInteger before = urls.count;
+                DYOrigAppendURLStrings(nested, urls);
+                if (urls.count > before) return;
+            }
+        }
+        return;
+    }
     if ([value isKindOfClass:NSArray.class]) {
         for (id item in (NSArray *)value) DYOrigAppendURLStrings(item, urls);
         return;
     }
-    for (NSString *name in @[@"originURLList", @"originUrlList", @"playURLList", @"urlList", @"URI", @"uri", @"playURL"]) {
-        id nested = name.length ? DYOrigCallObject(value, name) : nil;
-        if (nested) {
+    for (NSString *name in @[@"originURLList", @"URLList", @"urlList", @"playURLList"]) {
+        id nested = DYOrigProp(value, name);
+        if (nested && nested != value) {
             NSUInteger before = urls.count;
             DYOrigAppendURLStrings(nested, urls);
             if (urls.count > before) return;
@@ -83,55 +253,727 @@ static void DYOrigAppendURLStrings(id value, NSMutableArray<NSString *> *urls) {
     }
 }
 
-static NSArray<NSString *> *DYOrigURLStringsForModel(id model) {
-    NSMutableArray<NSString *> *urls = [NSMutableArray array];
-    if (!model) return urls;
-    DYOrigAppendURLStrings(DYOrigCallObject(model, @"playURLList"), urls);
-    if (urls.count == 0) DYOrigAppendURLStrings(DYOrigReadValue(model, @"playURLList"), urls);
-    id playAddr = DYOrigReadValue(model, @"playAddr");
-    if (playAddr && playAddr != NSNull.null) {
-        DYOrigAppendURLStrings(DYOrigCallObject(playAddr, @"originURLList"), urls);
-        if (urls.count == 0) DYOrigAppendURLStrings(DYOrigReadValue(playAddr, @"originURLList"), urls);
-        if (urls.count == 0) DYOrigAppendURLStrings(DYOrigCallObject(playAddr, @"URI"), urls);
-        if (urls.count == 0) DYOrigAppendURLStrings(DYOrigReadValue(playAddr, @"uri"), urls);
+static BOOL DYOrigIsUsableVideoURL(NSString *url) {
+    if (![url isKindOfClass:NSString.class] || url.length < 12) return NO;
+    NSString *lower = url.lowercaseString;
+    if (![lower hasPrefix:@"http://"] && ![lower hasPrefix:@"https://"]) return NO;
+    if ([lower containsString:@".mpd"] || [lower containsString:@"mime_type=video_dash"] || [lower containsString:@"mime_type=application"]) return NO;
+    return YES;
+}
+
+static NSInteger DYOrigURLPriority(NSString *url) {
+    NSString *lower = url.lowercaseString;
+    NSInteger score = 0;
+    if ([lower containsString:@"mime_type=video_mp4"]) score += 4;
+    if ([lower containsString:@"douyinvod.com"]) score += 3;
+    if ([lower hasSuffix:@".mp4"]) score += 1;
+    return score;
+}
+
+static NSArray<NSString *> *DYOrigCleanURLs(NSArray<NSString *> *raw, NSString *excludeURL) {
+    NSMutableArray<NSString *> *filtered = [NSMutableArray array];
+    for (NSString *u in raw) {
+        if (!DYOrigIsUsableVideoURL(u)) continue;
+        if (excludeURL.length && [u isEqualToString:excludeURL]) continue;
+        if (![filtered containsObject:u]) [filtered addObject:u];
     }
-    return urls;
+    [filtered sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+        NSString *a = obj1, *b = obj2;
+        NSInteger pa = DYOrigURLPriority(a), pb = DYOrigURLPriority(b);
+        if (pa == pb) return NSOrderedSame;
+        return pa > pb ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return [filtered copy];
 }
 
 static double DYOrigBSScore(id bs) {
     if (!bs) return 0;
     double score = 0;
     for (NSString *key in @[@"realBitrate", @"bitrate", @"videoBitrate"]) {
-        NSNumber *number = DYOrigNumberValue(bs, key);
-        if (number && number.doubleValue > score) score = number.doubleValue;
+        NSNumber *n = DYOrigNumberValue(bs, key);
+        if (n.doubleValue > score) score = n.doubleValue;
     }
     return score;
 }
 
-static id DYOrigBestBSModel(id videoModel) {
-    if (!videoModel) return nil;
-    Class bsClass = NSClassFromString(@"AWEVideoBSModel");
-    id best = nil;
-    double bestScore = -1;
-    NSMutableArray *candidates = [NSMutableArray array];
-    for (NSString *key in @[@"bitrateModels_origin", @"bitrateModels", @"manualBitrateModels"]) {
-        id value = DYOrigReadValue(videoModel, key);
-        if ([value isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:(NSArray *)value];
-    }
-    for (id bs in candidates) {
-        if (!bs || bs == NSNull.null) continue;
-        if (bsClass && ![bs isKindOfClass:bsClass]) continue;
-        if (DYOrigURLStringsForModel(bs).count == 0) continue;
-        double score = DYOrigBSScore(bs);
-        if (score > bestScore) {
-            bestScore = score;
-            best = bs;
+static void DYOrigAppendCandidate(NSMutableArray<NSDictionary *> *list,
+                                  NSMutableSet<NSString *> *seenPrimary,
+                                  NSArray<NSString *> *rawURLs,
+                                  NSString *fileCs,
+                                  NSInteger width,
+                                  NSInteger height,
+                                  NSString *excludeURL) {
+    NSArray<NSString *> *clean = DYOrigCleanURLs(rawURLs ?: @[], excludeURL);
+    if (clean.count == 0) return;
+    NSString *primary = clean.firstObject;
+    if (primary.length == 0 || [seenPrimary containsObject:primary]) return;
+    [seenPrimary addObject:primary];
+    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+    entry[@"urls"] = clean;
+    if ([fileCs isKindOfClass:NSString.class] && fileCs.length) entry[@"fileCs"] = fileCs;
+    if (width > 0) entry[@"w"] = @(width);
+    if (height > 0) entry[@"h"] = @(height);
+    [list addObject:entry];
+}
+
+static NSArray<NSDictionary *> *DYOrigBuildOriginalCandidates(id videoModel, NSString *currentPlayURL, BOOL allowCurrentURL) {
+    NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    if (!videoModel) return result;
+    NSString *excluded = allowCurrentURL ? nil : currentPlayURL;
+
+    NSInteger vmW = (NSInteger)DYOrigNumberValue(videoModel, @"width").integerValue;
+    NSInteger vmH = (NSInteger)DYOrigNumberValue(videoModel, @"height").integerValue;
+
+    // 1. bitrateModels_origin：官方原画码率档位（按码率从高到低）
+    id originList = DYOrigProp(videoModel, @"bitrateModels_origin");
+    if ([originList isKindOfClass:NSArray.class] && ((NSArray *)originList).count) {
+        NSArray *sorted = [(NSArray *)originList sortedArrayUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+            double sa = DYOrigBSScore(obj1), sb = DYOrigBSScore(obj2);
+            if (sa == sb) return NSOrderedSame;
+            return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        for (id bs in sorted) {
+            if (!bs || bs == NSNull.null) continue;
+            NSMutableArray<NSString *> *raw = [NSMutableArray array];
+            DYOrigAppendURLStrings(DYOrigProp(bs, @"playURLList"), raw);
+            DYOrigAppendURLStrings(DYOrigProp(bs, @"playAddr"), raw);
+            id playAddr = DYOrigProp(bs, @"playAddr");
+            NSString *fileCs = DY778Identifier(DYOrigProp(playAddr, @"fileCs"));
+            NSInteger w = (NSInteger)DYOrigNumberValue(playAddr, @"imageWidth").integerValue;
+            NSInteger h = (NSInteger)DYOrigNumberValue(playAddr, @"imageHeight").integerValue;
+            DYOrigAppendCandidate(result, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, excluded);
         }
+    }
+
+    // 2. 最高码率的其他码率源（按码率从高到低，跳过与当前播放完全相同的 URL）
+    NSMutableArray *bsCandidates = [NSMutableArray array];
+    for (NSString *key in @[@"manualBitrateModels", @"bitrateModels", @"switchableGears"]) {
+        id arr = DYOrigProp(videoModel, key);
+        if ([arr isKindOfClass:NSArray.class]) {
+            for (id bs in (NSArray *)arr) {
+                if (!bs || bs == NSNull.null) continue;
+                if (![bsCandidates containsObject:bs]) [bsCandidates addObject:bs];
+            }
+        }
+    }
+    [bsCandidates sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+        double sa = DYOrigBSScore(obj1), sb = DYOrigBSScore(obj2);
+        if (sa == sb) return NSOrderedSame;
+        return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    for (id bs in bsCandidates) {
+        NSMutableArray<NSString *> *raw = [NSMutableArray array];
+        DYOrigAppendURLStrings(DYOrigProp(bs, @"playURLList"), raw);
+        DYOrigAppendURLStrings(DYOrigProp(bs, @"playAddr"), raw);
+        if (raw.count == 0) continue;
+        id playAddr = DYOrigProp(bs, @"playAddr");
+        NSString *fileCs = DY778Identifier(DYOrigProp(playAddr, @"fileCs"));
+        NSInteger w = (NSInteger)DYOrigNumberValue(playAddr, @"imageWidth").integerValue;
+        NSInteger h = (NSInteger)DYOrigNumberValue(playAddr, @"imageHeight").integerValue;
+        DYOrigAppendCandidate(result, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, excluded);
+    }
+
+    // 3. h264DownloadURL / downloadURL / playURL（play_addr）/ h264URL
+    for (NSString *key in @[@"h264DownloadURL", @"downloadURL", @"playURL", @"h264URL"]) {
+        id urlModel = DYOrigProp(videoModel, key);
+        if (!urlModel || urlModel == NSNull.null) continue;
+        NSMutableArray<NSString *> *raw = [NSMutableArray array];
+        DYOrigAppendURLStrings(urlModel, raw);
+        NSString *fileCs = DY778Identifier(DYOrigProp(urlModel, @"fileCs"));
+        DYOrigAppendCandidate(result, seen, raw, fileCs, vmW, vmH, excluded);
+    }
+
+    return [result copy];
+}
+
+#pragma mark - 当前播放器与内核查找
+
+static NSHashTable *gDYOrigLivePlayers = nil;
+static __weak id gDYOrigLastActivePlayer = nil;
+
+static void DYOrigTrackPlayer(id player) {
+    if (!player) return;
+    @synchronized (DYOrigSharedLock()) {
+        if (!gDYOrigLivePlayers) gDYOrigLivePlayers = [NSHashTable weakObjectsHashTable];
+        [gDYOrigLivePlayers addObject:player];
+        gDYOrigLastActivePlayer = player;
+    }
+}
+
+static void DYOrigCollectViewControllers(UIViewController *vc, NSMutableArray<UIViewController *> *out, NSMutableSet *visited, NSUInteger depth) {
+    if (!vc || depth > 24 || visited.count > 500) return;
+    NSValue *key = [NSValue valueWithNonretainedObject:vc];
+    if ([visited containsObject:key]) return;
+    [visited addObject:key];
+    [out addObject:vc];
+    for (UIViewController *child in vc.childViewControllers) {
+        DYOrigCollectViewControllers(child, out, visited, depth + 1);
+    }
+    if (vc.presentedViewController) {
+        DYOrigCollectViewControllers(vc.presentedViewController, out, visited, depth + 1);
+    }
+}
+
+static BOOL DYOrigIsIgnoredClass(id obj) {
+    NSString *name = NSStringFromClass([obj class]);
+    for (NSString *prefix in @[@"UIView", @"UITableView", @"UICollectionView", @"UILabel", @"UIButton", @"UIImage", @"CALayer", @"NS", @"__", @"OS_", @"UI"]) {
+        if ([name hasPrefix:prefix]) return YES;
+    }
+    if ([name containsString:@"LongPressPanel"] || [name containsString:@"Comment"]) return YES;
+    return NO;
+}
+
+static NSInteger DYOrigScoreRootCandidate(id obj, NSString *awemeId, UIViewController *topVisibleVC) {
+    if (!obj || DYOrigIsIgnoredClass(obj)) return -1000;
+    NSInteger score = 0;
+    NSString *cid = DYOrigContainerAwemeID(obj);
+    if (cid.length && awemeId.length && [cid isEqualToString:awemeId]) score += 200;
+
+    if ([obj isKindOfClass:UIViewController.class]) {
+        UIViewController *vc = (UIViewController *)obj;
+        if (vc.isViewLoaded && vc.view.window) score += 50;
+        if (vc == topVisibleVC) score += 30;
+    }
+    NSString *clsName = NSStringFromClass([obj class]);
+    if ([clsName containsString:@"Live"] && [clsName containsString:@"Player"] && !awemeId.length) score -= 60;
+    if (DYOrigProp(obj, @"playerController") != nil) score += 25;
+    if (DYOrigDoubleCall(obj, @"currentPlaybackTime") > 0.2 || DYOrigDoubleCall(obj, @"currPlaybackTime") > 0.2) score += 20;
+    if (gDYOrigLastActivePlayer && obj == gDYOrigLastActivePlayer) score += 40;
+    return score;
+}
+
+static NSArray<id> *DYOrigFindCandidateRoots(id aweme) {
+    NSString *awemeId = DYOrigAwemeID(aweme);
+    NSMutableArray<id> *pool = [NSMutableArray array];
+    UIViewController *topVC = DY778TopController();
+
+    @synchronized (DYOrigSharedLock()) {
+        if (gDYOrigLivePlayers) [pool addObjectsFromArray:gDYOrigLivePlayers.allObjects];
+        if (gDYOrigLastActivePlayer) [pool addObject:gDYOrigLastActivePlayer];
+    }
+
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.hidden || w.alpha < 0.01) continue;
+            DYOrigCollectViewControllers(w.rootViewController, vcs, [NSMutableSet set], 0);
+        }
+    }
+    if (vcs.count == 0 && UIApplication.sharedApplication.keyWindow.rootViewController) {
+        DYOrigCollectViewControllers(UIApplication.sharedApplication.keyWindow.rootViewController, vcs, [NSMutableSet set], 0);
+    }
+
+    for (UIViewController *vc in vcs) {
+        NSString *cls = NSStringFromClass([vc class]);
+        BOOL interesting = [cls isEqualToString:@"AWEDPlayerViewController_Merge"] ||
+                           [cls isEqualToString:@"AWEDPlayerFeedPlayerViewController"] ||
+                           [cls isEqualToString:@"AWEPlayVideoViewController"] ||
+                           [cls isEqualToString:@"AWEDPlayerVideoController"] ||
+                           [cls isEqualToString:@"AWEDPlayerVideoController_Merge"] ||
+                           [cls isEqualToString:@"AWEPlayInteractionViewController"] ||
+                           [cls isEqualToString:@"AWEFeedDPlayerController"];
+        if (interesting) {
+            [pool addObject:vc];
+            for (NSString *prop in @[@"playerController", @"videoController", @"generalPlayer", @"playVideoViewController", @"playerViewController", @"currentPlayer"]) {
+                id child = DYOrigProp(vc, prop);
+                if (child && child != vc) [pool addObject:child];
+            }
+        }
+    }
+
+    NSMutableArray *scored = [NSMutableArray array];
+    NSMutableSet *dedup = [NSMutableSet set];
+    for (id obj in pool) {
+        if (!obj) continue;
+        NSValue *ptr = [NSValue valueWithNonretainedObject:obj];
+        if ([dedup containsObject:ptr]) continue;
+        [dedup addObject:ptr];
+        NSInteger score = DYOrigScoreRootCandidate(obj, awemeId, topVC);
+        if (score > 0) [scored addObject:@[@(score), obj]];
+    }
+    [scored sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+        NSArray *a = obj1, *b = obj2;
+        NSInteger va = [a[0] integerValue], vb = [b[0] integerValue];
+        if (va == vb) return NSOrderedSame;
+        return va > vb ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    NSMutableArray<id> *out = [NSMutableArray array];
+    NSUInteger limit = MIN(scored.count, (NSUInteger)10);
+    for (NSUInteger i = 0; i < limit; i++) {
+        [out addObject:((NSArray *)scored[i])[1]];
+    }
+    return [out copy];
+}
+
+static void DYOrigExploreGraph(NSArray<id> *roots, NSArray<id> **ttEnginesOut, NSArray<id> **uniPlayersOut, NSArray<id> **allPlayerObjsOut) {
+    NSMutableArray<id> *queue = [roots mutableCopy];
+    NSMutableSet *visited = [NSMutableSet set];
+    NSMutableArray *tt = [NSMutableArray array];
+    NSMutableArray *uni = [NSMutableArray array];
+    NSMutableArray *allP = [NSMutableArray array];
+
+    Class ttEngineClass = NSClassFromString(@"TTVideoEngine");
+    Class uniClass = NSClassFromString(@"BDSimUniPlayer");
+    NSArray<NSString *> *propNames = @[@"playerController", @"videoController", @"generalPlayer", @"playVideoViewController",
+                                       @"playerViewController", @"currentPlayer", @"player", @"innerPlayer", @"uniPlayer",
+                                       @"ttPlayer", @"engine", @"consumingPlayer"];
+
+    for (NSUInteger qi = 0; qi < queue.count && visited.count < 320; qi++) {
+        id obj = queue[qi];
+        if (!obj) continue;
+        NSValue *key = [NSValue valueWithNonretainedObject:obj];
+        if ([visited containsObject:key]) continue;
+        [visited addObject:key];
+
+        BOOL isTT = (ttEngineClass && [obj isKindOfClass:ttEngineClass]) ||
+                    ([obj respondsToSelector:NSSelectorFromString(@"setPlaySource:")] &&
+                     [obj respondsToSelector:NSSelectorFromString(@"_needStopBeforePlayerWithPlaySource:")]);
+        BOOL isUni = (uniClass && [obj isKindOfClass:uniClass]) ||
+                     [obj respondsToSelector:NSSelectorFromString(@"rebuildEngineWithSource:instConfig:")];
+        if (isTT && ![tt containsObject:obj]) [tt addObject:obj];
+        if (isUni && ![uni containsObject:obj]) [uni addObject:obj];
+        if (isTT || isUni) [allP addObject:obj];
+
+        if (DYOrigIsIgnoredClass(obj)) continue;
+        if ([obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class] || [obj isKindOfClass:NSDictionary.class]) continue;
+
+        for (NSString *p in propNames) {
+            id child = DYOrigCallObject(obj, p);
+            if (child && child != obj && ![child isKindOfClass:NSValue.class]) {
+                NSValue *ck = [NSValue valueWithNonretainedObject:child];
+                if (![visited containsObject:ck]) [queue addObject:child];
+            }
+        }
+
+        // 私有 ivar 补充：仅深入抖音自有包装类对象，避免遍历 UI 层级
+        Class cls = object_getClass(obj);
+        for (int level = 0; level < 2 && cls; level++, cls = class_getSuperclass(cls)) {
+            NSString *cname = NSStringFromClass(cls);
+            if ([cname isEqualToString:@"NSObject"] || [cname isEqualToString:@"UIViewController"] || [cname isEqualToString:@"UIView"]) break;
+            unsigned int count = 0;
+            Ivar *ivars = class_copyIvarList(cls, &count);
+            if (!ivars) continue;
+            for (unsigned int i = 0; i < count && visited.count < 320; i++) {
+                const char *type = ivar_getTypeEncoding(ivars[i]);
+                if (!type || type[0] != '@') continue;
+                @try {
+                    id val = object_getIvar(obj, ivars[i]);
+                    if (!val || val == obj || DYOrigIsIgnoredClass(val)) continue;
+                    NSString *vn = NSStringFromClass([val class]);
+                    BOOL isPlayerLike = [vn hasPrefix:@"BDSim"] || [vn hasPrefix:@"ALM"] || [vn hasPrefix:@"TTVideo"] ||
+                                        [vn hasPrefix:@"UniA"] || [vn hasPrefix:@"AWEDPlayer"] || [vn hasPrefix:@"AWEPlayVideo"] ||
+                                        [vn hasPrefix:@"AWEFeedDPlayer"] || [vn isEqualToString:@"UniAVEngine"];
+                    if (!isPlayerLike || [vn containsString:@"Model"]) continue;
+                    NSValue *vk = [NSValue valueWithNonretainedObject:val];
+                    if (![visited containsObject:vk]) [queue addObject:val];
+                } @catch (NSException *exception) {
+                    (void)exception;
+                }
+            }
+            free(ivars);
+        }
+    }
+
+    if (ttEnginesOut) *ttEnginesOut = tt;
+    if (uniPlayersOut) *uniPlayersOut = uni;
+    if (allPlayerObjsOut) *allPlayerObjsOut = allP;
+}
+
+static NSString *DYOrigEngineCurrentURL(id engine, id uniPlayer) {
+    NSString *u = DY778Identifier(DYOrigCallObject(engine, @"currentPlayURL"));
+    if (!u.length) u = DY778Identifier(DYOrigCallObject(engine, @"playUrl"));
+    if (u.length) return u;
+    u = DY778Identifier(DYOrigCallObject(uniPlayer, @"currPlayURL"));
+    if (u.length) return u;
+    id src = DYOrigProp(uniPlayer, @"source");
+    u = DY778Identifier(DYOrigCallObject(src, @"primaryURLString"));
+    return u;
+}
+
+static id DYOrigBestTTEngine(NSArray *engines) {
+    id best = engines.firstObject;
+    NSInteger bestScore = -1;
+    for (id e in engines) {
+        NSInteger s = 0;
+        if (DYOrigCallObject(e, @"playSource")) s += 3;
+        if (DYOrigEngineCurrentURL(e, nil).length > 0) s += 4;
+        if (DYOrigCallObject(e, @"osplayerItem")) s += 2;
+        if (s > bestScore) { bestScore = s; best = e; }
     }
     return best;
 }
 
-#pragma mark - 原画播放流程
+static id DYOrigBestUniPlayer(NSArray *players) {
+    id best = players.firstObject;
+    NSInteger bestScore = -1;
+    for (id p in players) {
+        NSInteger s = 0;
+        if (DYOrigCallObject(p, @"engine")) s += 3;
+        if (DYOrigBoolCall(p, @"playing")) s += 2;
+        id src = DYOrigCallObject(p, @"source");
+        NSArray *pu = DYOrigCallObject(src, @"playURLs");
+        if ([pu isKindOfClass:NSArray.class] && pu.count > 0) s += 3;
+        if (s > bestScore) { bestScore = s; best = p; }
+    }
+    return best;
+}
+
+#pragma mark - 原画换源会话（失败自动恢复原源）
+
+@interface DYOrigSwitchContext : NSObject
+@property (nonatomic, strong) id videoModel;
+@property (nonatomic, strong) id ttEngine;
+@property (nonatomic, strong) id uniPlayer;
+@property (nonatomic, strong) id prevPlaySource;
+@property (nonatomic, strong) id prevBSimSource;
+@property (nonatomic, strong) id instConfig;
+@property (nonatomic, copy) NSArray<NSDictionary *> *groups;
+@property (nonatomic, copy) NSString *awemeID;
+@property (nonatomic, copy) NSString *activeURLKey;
+@property (nonatomic) NSUInteger groupIndex;
+@property (nonatomic) double resumeTime;
+@property (nonatomic) NSInteger expectedW;
+@property (nonatomic) NSInteger expectedH;
+@property (nonatomic) BOOL finished;
+@end
+
+@implementation DYOrigSwitchContext
+@end
+
+static DYOrigSwitchContext *gDYOrigActiveCtx = nil;
+
+static double DYOrigContextTime(DYOrigSwitchContext *ctx) {
+    if (ctx.uniPlayer) {
+        double t = DYOrigDoubleCall(ctx.uniPlayer, @"currPlaybackTime");
+        if (t > 0) return t;
+        return DYOrigDoubleCall(ctx.uniPlayer, @"currentPlaybackTime");
+    }
+    return DYOrigDoubleCall(ctx.ttEngine, @"currentPlaybackTime");
+}
+
+static BOOL DYOrigContextReadSize(DYOrigSwitchContext *ctx, NSInteger *w, NSInteger *h, BOOL allowModelFallback) {
+    NSInteger rw = 0, rh = 0;
+    AVAsset *asset = nil;
+
+    if (ctx.ttEngine) {
+        id item = DYOrigCallObject(ctx.ttEngine, @"osplayerItem");
+        if ([item isKindOfClass:AVPlayerItem.class]) {
+            AVPlayerItem *pi = (AVPlayerItem *)item;
+            CGSize ps = pi.presentationSize;
+            if (ps.width > 1 && ps.height > 1) {
+                rw = (NSInteger)llround(ps.width);
+                rh = (NSInteger)llround(ps.height);
+            }
+            asset = pi.asset;
+        }
+    }
+    if (rw == 0 && ctx.uniPlayer) {
+        id assetObj = DYOrigCallObject(ctx.uniPlayer, @"currPlayAsset");
+        if ([assetObj isKindOfClass:AVAsset.class]) asset = (AVAsset *)assetObj;
+    }
+    if (asset) {
+        NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeVideo];
+        AVAssetTrack *track = tracks.firstObject;
+        if (track) {
+            CGSize ns = track.naturalSize;
+            CGAffineTransform tf = track.preferredTransform;
+            CGSize applied = CGSizeApplyAffineTransform(ns, tf);
+            CGFloat fw = fabs(applied.width), fh = fabs(applied.height);
+            if (fw > 1 && fh > 1) { rw = (NSInteger)llround(fw); rh = (NSInteger)llround(fh); }
+        }
+    }
+
+    if ((rw == 0 || rh == 0) && allowModelFallback) {
+        if (ctx.expectedW > 0 && ctx.expectedH > 0) {
+            rw = ctx.expectedW;
+            rh = ctx.expectedH;
+        } else {
+            NSInteger vw = (NSInteger)DYOrigNumberValue(ctx.videoModel, @"width").integerValue;
+            NSInteger vh = (NSInteger)DYOrigNumberValue(ctx.videoModel, @"height").integerValue;
+            if (vw > 0 && vh > 0) { rw = vw; rh = vh; }
+        }
+    }
+
+    if (w) *w = rw;
+    if (h) *h = rh;
+    return rw > 1 && rh > 1;
+}
+
+static BOOL DYOrigGroupMatchesCurrentURL(NSArray<NSString *> *urls, NSString *currentURL) {
+    if (!currentURL.length || !urls.count) return NO;
+    if ([urls containsObject:currentURL]) return YES;
+    NSURL *cu = [NSURL URLWithString:currentURL];
+    NSString *cuPath = cu.path;
+    if (cuPath.length < 12) return NO;
+    for (NSString *u in urls) {
+        NSURL *gu = [NSURL URLWithString:u];
+        if (gu.path.length >= 12 && [gu.path isEqualToString:cuPath]) return YES;
+    }
+    return NO;
+}
+
+static void DYOrigRestorePreviousSource(DYOrigSwitchContext *ctx) {
+    if (!ctx || ctx.finished) return;
+    ctx.finished = YES;
+    if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
+
+    double currentT = DYOrigContextTime(ctx);
+    if (currentT <= 0) currentT = ctx.resumeTime;
+    if (ctx.uniPlayer && ctx.prevBSimSource) {
+        DYOrigCallVoidObjObj(ctx.uniPlayer, @"rebuildEngineWithSource:instConfig:", ctx.prevBSimSource, ctx.instConfig);
+        DYOrigCallVoid0(ctx.uniPlayer, @"prepareToPlay");
+        DYOrigCallVoid0(ctx.uniPlayer, @"play");
+        if (currentT > 0.5) {
+            id uni = ctx.uniPlayer;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DYOrigCallSeekTime(uni, @"seekToTime:completion:", currentT);
+            });
+        }
+    } else if (ctx.ttEngine && ctx.prevPlaySource) {
+        DYOrigCallVoidObj(ctx.ttEngine, @"setPlaySource:", ctx.prevPlaySource);
+        DYOrigCallVoid0(ctx.ttEngine, @"prepareToPlay");
+        DYOrigCallVoid0(ctx.ttEngine, @"play");
+        if (currentT > 0.5) {
+            id eng = ctx.ttEngine;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DYOrigCallSeekTime(eng, @"setCurrentPlaybackTime:complete:", currentT);
+            });
+        }
+    }
+    DY778Toast(@"原画加载失败，已恢复原清晰度");
+}
+
+static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx);
+
+static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
+    if (!ctx || ctx.finished || index >= ctx.groups.count) return;
+    ctx.groupIndex = index;
+    NSDictionary *g = ctx.groups[index];
+    NSArray<NSString *> *urls = g[@"urls"];
+    if (![urls isKindOfClass:NSArray.class] || urls.count == 0) {
+        DYOrigScheduleGroupCheck(ctx, index);
+        return;
+    }
+    if (g[@"w"]) ctx.expectedW = [g[@"w"] integerValue];
+    if (g[@"h"]) ctx.expectedH = [g[@"h"] integerValue];
+
+    if (ctx.uniPlayer) {
+        Class srcCls = NSClassFromString(@"BDSimPlayerSource");
+        if (!srcCls) srcCls = [ctx.prevBSimSource class];
+        id src = [[srcCls alloc] init];
+        if (src) {
+            NSString *vid = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"videoID"));
+            if (!vid.length) vid = DY778Identifier(DYOrigCallObject(ctx.uniPlayer, @"videoID"));
+            NSString *ukey = [NSString stringWithFormat:@"%@.origin.%llu", vid ?: @"dyvideo",
+                              (unsigned long long)llround([[NSDate date] timeIntervalSince1970] * 1000.0)];
+            ctx.activeURLKey = ukey;
+            NSString *fileCs = g[@"fileCs"];
+            if (!fileCs.length) fileCs = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"fileCs"));
+
+            DYOrigSetKVC(src, @"videoID", vid);
+            DYOrigSetKVC(src, @"playURLs", urls);
+            DYOrigSetKVC(src, @"urlKey", ukey);
+            if (fileCs.length) DYOrigSetKVC(src, @"fileCs", fileCs);
+            DYOrigSetKVC(src, @"ownPlayerPlayWithURLs", @YES);
+            DYOrigSetKVC(src, @"hasOwnPlayerPlayWithURLs", @YES);
+            DYOrigSetKVC(src, @"dashVideoInfo", nil);
+            DYOrigSetKVC(src, @"hasDashVideoInfo", @NO);
+            DYOrigSetKVC(src, @"dashVideoInfoV2", nil);
+            DYOrigSetKVC(src, @"hasDashVideoInfoV2", @NO);
+            DYOrigSetKVC(src, @"dashVideoHosts", nil);
+            DYOrigSetKVC(src, @"hasDashVideoHosts", @NO);
+            DYOrigSetKVC(src, @"decryptionKey", nil);
+            DYOrigSetKVC(src, @"encryptedDecryptionKey", nil);
+            DYOrigSetKVC(src, @"localPath", nil);
+
+            DYOrigCallVoidObjObj(ctx.uniPlayer, @"rebuildEngineWithSource:instConfig:", src, ctx.instConfig);
+            if (ctx.resumeTime > 0.1) {
+                SEL setStartSel = NSSelectorFromString(@"setStartPlayTime:");
+                if ([ctx.uniPlayer respondsToSelector:setStartSel]) {
+                    ((void (*)(id, SEL, double))objc_msgSend)(ctx.uniPlayer, setStartSel, ctx.resumeTime);
+                }
+            }
+            DYOrigCallVoid0(ctx.uniPlayer, @"prepareToPlay");
+            DYOrigCallVoid0(ctx.uniPlayer, @"play");
+            if (ctx.resumeTime > 0.5) {
+                id uni = ctx.uniPlayer;
+                double t = ctx.resumeTime;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    double cur = DYOrigDoubleCall(uni, @"currPlaybackTime");
+                    if (cur < t - 2.0 || cur < 0.5) {
+                        DYOrigCallSeekTime(uni, @"seekToTime:completion:", t);
+                    }
+                });
+            }
+        }
+    } else if (ctx.ttEngine) {
+        id newSource = nil;
+        Class urlsCls = NSClassFromString(@"TTVideoEnginePlayUrlsSource");
+        if (urlsCls) {
+            newSource = [[urlsCls alloc] init];
+            DYOrigCallVoidObj(newSource, @"setUrls:", urls);
+            SEL setIdxSel = NSSelectorFromString(@"setUrlIndex:");
+            if ([newSource respondsToSelector:setIdxSel]) {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(newSource, setIdxSel, (NSInteger)0);
+            }
+        }
+        if (!newSource) {
+            Class urlCls = NSClassFromString(@"TTVideoEnginePlayUrlSource");
+            if (urlCls) {
+                newSource = [[urlCls alloc] init];
+                DYOrigCallVoidObj(newSource, @"setUrl:", urls.firstObject);
+            }
+        }
+        if (newSource) {
+            DYOrigCallVoidObj(ctx.ttEngine, @"_needStopBeforePlayerWithPlaySource:", newSource);
+            DYOrigCallVoidObj(ctx.ttEngine, @"setPlaySource:", newSource);
+            DYOrigCallVoid0(ctx.ttEngine, @"prepareToPlay");
+            DYOrigCallVoid0(ctx.ttEngine, @"play");
+
+            if (ctx.resumeTime > 0.5) {
+                id eng = ctx.ttEngine;
+                double t = ctx.resumeTime;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    DYOrigCallSeekTime(eng, @"setCurrentPlaybackTime:complete:", t);
+                });
+            }
+        }
+    }
+
+    DYOrigScheduleGroupCheck(ctx, index);
+}
+
+static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
+    // 在 1.5s、2.8s、4.4s 检查首帧/尺寸/播放进度，逐步确认是否真正生效
+    NSArray<NSNumber *> *delays = @[@1.5, @2.8, @4.4];
+    for (NSUInteger i = 0; i < delays.count; i++) {
+        double delay = delays[i].doubleValue;
+        BOOL isLast = (i == delays.count - 1);
+        BOOL allowModelFallback = (i >= 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (ctx.finished || ctx != gDYOrigActiveCtx || ctx.groupIndex != groupIdx) return;
+            NSDictionary *g = ctx.groups[groupIdx];
+            NSArray<NSString *> *urls = g[@"urls"];
+
+            NSInteger w = 0, h = 0;
+            BOOL sizeOK = DYOrigContextReadSize(ctx, &w, &h, allowModelFallback);
+            NSString *nowURL = DYOrigEngineCurrentURL(ctx.ttEngine, ctx.uniPlayer);
+            NSString *uniURLKey = DY778Identifier(DYOrigCallObject(DYOrigProp(ctx.uniPlayer, @"source"), @"urlKey"));
+            BOOL keyMatched = (ctx.activeURLKey.length && uniURLKey.length && [ctx.activeURLKey isEqualToString:uniURLKey]);
+            BOOL urlMatched = keyMatched || DYOrigGroupMatchesCurrentURL(urls, nowURL);
+            double nowT = DYOrigContextTime(ctx);
+
+            BOOL confirmed = NO;
+            if (sizeOK && urlMatched && nowT > 0) confirmed = YES;
+            if (i >= 1 && sizeOK && (nowT > 0.2 || urlMatched)) confirmed = YES;
+
+            if (confirmed) {
+                ctx.finished = YES;
+                if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
+                if (w <= 0 || h <= 0) DYOrigContextReadSize(ctx, &w, &h, YES);
+                if (w > 0 && h > 0) {
+                    DYOrigShowCapsule([NSString stringWithFormat:@"当前播放：%ld × %ld", (long)w, (long)h], 2.8);
+                } else {
+                    DYOrigShowCapsule(@"已切换原画播放", 2.4);
+                }
+                return;
+            }
+
+            if (isLast) {
+                if (groupIdx + 1 < ctx.groups.count) {
+                    DYOrigSubmitGroup(ctx, groupIdx + 1);
+                } else {
+                    DYOrigRestorePreviousSource(ctx);
+                }
+            }
+        });
+    }
+}
+
+static void DYOrigPlayAweme(id aweme) {
+    if (!DYEnhanceOriginalPlaybackOn() || !aweme) return;
+    id videoModel = DYOrigCallObject(aweme, @"video");
+    if (!videoModel || videoModel == NSNull.null) {
+        DY778Toast(@"当前作品没有可播放的视频");
+        return;
+    }
+
+    NSArray<id> *roots = DYOrigFindCandidateRoots(aweme);
+    NSArray *ttEngines = nil, *uniPlayers = nil;
+    DYOrigExploreGraph(roots, &ttEngines, &uniPlayers, NULL);
+
+    id ttEngine = DYOrigBestTTEngine(ttEngines);
+    id uniPlayer = DYOrigBestUniPlayer(uniPlayers);
+    // 优先使用 UniPlayer 源重建（直链生效最直接），否则用 TTVideoEngine setPlaySource:
+    if (uniPlayer) {
+        SEL rebuildSel = NSSelectorFromString(@"rebuildEngineWithSource:instConfig:");
+        if (![uniPlayer respondsToSelector:rebuildSel]) uniPlayer = nil;
+    }
+
+    NSString *currentURL = DYOrigEngineCurrentURL(ttEngine, uniPlayer);
+    NSArray<NSDictionary *> *groups = DYOrigBuildOriginalCandidates(videoModel, currentURL, NO);
+    if (groups.count == 0) {
+        // 若原画直链恰好就是当前 URL，不重复换源，直接显示当前播放尺寸胶囊
+        NSArray<NSDictionary *> *allGroups = DYOrigBuildOriginalCandidates(videoModel, currentURL, YES);
+        BOOL alreadySame = NO;
+        for (NSDictionary *g in allGroups) {
+            if (DYOrigGroupMatchesCurrentURL(g[@"urls"], currentURL)) { alreadySame = YES; break; }
+        }
+        if (alreadySame) {
+            NSInteger w = 0, h = 0;
+            DYOrigSwitchContext *tmp = [DYOrigSwitchContext new];
+            tmp.videoModel = videoModel;
+            tmp.ttEngine = ttEngine;
+            tmp.uniPlayer = uniPlayer;
+            if (DYOrigContextReadSize(tmp, &w, &h, YES)) {
+                DYOrigShowCapsule([NSString stringWithFormat:@"当前播放：%ld × %ld", (long)w, (long)h], 2.8);
+                return;
+            }
+        }
+        DY778Toast(@"当前作品没有可直接切换的原画源");
+        return;
+    }
+
+    if (!uniPlayer && !ttEngine) {
+        DY778Toast(@"当前播放内核不支持原画换源");
+        return;
+    }
+
+    if (gDYOrigActiveCtx) gDYOrigActiveCtx.finished = YES;
+
+    DYOrigSwitchContext *ctx = [DYOrigSwitchContext new];
+    ctx.videoModel = videoModel;
+    ctx.groups = groups;
+    ctx.awemeID = DYOrigAwemeID(aweme);
+    ctx.ttEngine = uniPlayer ? nil : ttEngine;
+    ctx.uniPlayer = uniPlayer;
+    ctx.prevPlaySource = ctx.ttEngine ? DYOrigCallObject(ctx.ttEngine, @"playSource") : nil;
+    ctx.prevBSimSource = ctx.uniPlayer ? DYOrigCallObject(ctx.uniPlayer, @"source") : nil;
+    ctx.instConfig = ctx.uniPlayer ? DYOrigProp(ctx.uniPlayer, @"instConfig") : nil;
+    double t = ctx.uniPlayer ? DYOrigContextTime(ctx) : DYOrigDoubleCall(ctx.ttEngine, @"currentPlaybackTime");
+    ctx.resumeTime = (isfinite(t) && t > 0.2) ? t : 0;
+    ctx.expectedW = [groups.firstObject[@"w"] integerValue];
+    ctx.expectedH = [groups.firstObject[@"h"] integerValue];
+
+    if (ctx.uniPlayer && !ctx.prevBSimSource) {
+        // UniPlayer 没有现有 source 说明内核尚未就绪，改用 TTVideoEngine 或直接提示稍后重试
+        ctx.uniPlayer = nil;
+        ctx.ttEngine = ttEngine;
+        ctx.prevPlaySource = ctx.ttEngine ? DYOrigCallObject(ctx.ttEngine, @"playSource") : nil;
+    }
+    if (!ctx.uniPlayer && !ctx.ttEngine) {
+        DY778Toast(@"当前视频还在准备，请稍后重试");
+        return;
+    }
+
+    gDYOrigActiveCtx = ctx;
+    DYOrigShowCapsule(@"正在准备原画…", 0);
+    DYOrigSubmitGroup(ctx, 0);
+}
+
+#pragma mark - 长按面板注入（同时支持新版与经典长按面板）
 
 static void DYOrigDismissLongPressPanel(void) {
     Class managerClass = NSClassFromString(@"AWELongPressPanelManager");
@@ -143,136 +985,6 @@ static void DYOrigDismissLongPressPanel(void) {
     }
 }
 
-static void DYOrigCollectControllers(UIViewController *controller, NSMutableArray<UIViewController *> *out) {
-    if (!controller) return;
-    [out addObject:controller];
-    for (UIViewController *child in controller.childViewControllers) DYOrigCollectControllers(child, out);
-}
-
-static id DYOrigFindPlayVCForVideo(id videoModel) {
-    Class playClass = NSClassFromString(@"AWEPlayVideoViewController");
-    if (!playClass) return nil;
-    NSMutableArray<UIViewController *> *controllers = [NSMutableArray array];
-    for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        if (!window || window.hidden) continue;
-        DYOrigCollectControllers(window.rootViewController, controllers);
-    }
-    id fallback = nil;
-    for (UIViewController *controller in controllers) {
-        if (![controller isKindOfClass:playClass]) continue;
-        if (controller.isViewLoaded && controller.view.window == nil) continue;
-        id vm = DYOrigReadValue(controller, @"videoModel");
-        if (!vm) vm = DYOrigReadValue(controller, @"video");
-        if (videoModel && vm == videoModel) return controller;
-        if (!fallback) fallback = controller;
-    }
-    return fallback;
-}
-
-static void DYOrigPresentFallback(NSString *urlString, double startTime) {
-    if (urlString.length == 0) return;
-    NSURL *url = [NSURL URLWithString:urlString];
-    if (!url) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *top = DY778TopController();
-        if (!top) top = DY778ActiveWindow().rootViewController;
-        if (!top) return;
-        if ([top isKindOfClass:[DYOrigPlayerController class]]) return;
-        if (top.isBeingDismissed && top.presentingViewController) top = top.presentingViewController;
-        DYOrigPlayerController *player = [[DYOrigPlayerController alloc] initWithURL:url startTime:startTime];
-        player.modalPresentationStyle = UIModalPresentationFullScreen;
-        [top presentViewController:player animated:YES completion:nil];
-    });
-}
-
-static void DYOrigPlayAweme(id aweme) {
-    if (!DYEnhanceOriginalPlaybackOn() || !aweme) return;
-    id video = DYOrigReadValue(aweme, @"video");
-    if (!video || video == NSNull.null) {
-        DY778Toast(@"当前作品没有可播放的视频");
-        return;
-    }
-    id best = DYOrigBestBSModel(video);
-    NSArray<NSString *> *urls = best ? DYOrigURLStringsForModel(best) : nil;
-    NSString *urlString = urls.firstObject;
-    if (!best || urlString.length == 0) {
-        NSArray<NSString *> *fallbackURLs = DYOrigURLStringsForModel(DYOrigReadValue(video, @"playURL"));
-        if (fallbackURLs.count == 0) fallbackURLs = DYOrigURLStringsForModel(video);
-        NSString *fallbackURL = fallbackURLs.firstObject;
-        if (fallbackURL.length > 0) {
-            DYOrigPresentFallback(fallbackURL, 0);
-        } else {
-            DY778Toast(@"当前作品没有可用的原画源");
-        }
-        return;
-    }
-
-    id currentBS = DYOrigReadValue(video, @"playBSModel");
-    if (DYOrigSameBSModel(currentBS, best)) {
-        DY778Toast(@"正在播放原画");
-        return;
-    }
-
-    DYOrigForcedVideoModel = video;
-    DYOrigForcedBSModel = best;
-
-    id playVC = DYOrigFindPlayVCForVideo(video);
-    if (!playVC) {
-        DYOrigPresentFallback(urlString, 0);
-        return;
-    }
-
-    double resume = 0;
-    SEL currentTimeSelector = NSSelectorFromString(@"currentPlaybackTime");
-    if ([playVC respondsToSelector:currentTimeSelector]) {
-        resume = ((double (*)(id, SEL))objc_msgSend)(playVC, currentTimeSelector);
-        if (!isfinite(resume) || resume < 0) resume = 0;
-    }
-    SEL manualSelector = NSSelectorFromString(@"setManualBSModel:");
-    if ([playVC respondsToSelector:manualSelector]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(playVC, manualSelector, best);
-    }
-
-    BOOL restarted = NO;
-    SEL restartPrepareSelector = NSSelectorFromString(@"restartPlayVideoWithPrepare:");
-    SEL restartSelector = NSSelectorFromString(@"restartPlayVideo");
-    if ([playVC respondsToSelector:restartPrepareSelector]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(playVC, restartPrepareSelector, YES);
-        restarted = YES;
-    } else if ([playVC respondsToSelector:restartSelector]) {
-        ((void (*)(id, SEL))objc_msgSend)(playVC, restartSelector);
-        restarted = YES;
-    }
-    if (!restarted) {
-        DYOrigPresentFallback(urlString, resume);
-        return;
-    }
-
-    DY778Toast(@"正在切换到原画…");
-    __weak id weakPlayVC = playVC;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        id strongPlayVC = weakPlayVC;
-        if (!strongPlayVC) return;
-        if (![strongPlayVC isKindOfClass:UIViewController.class]) return;
-        UIViewController *controller = (UIViewController *)strongPlayVC;
-        if (controller.isViewLoaded && controller.view.window == nil) return;
-        id currentBSModel = DYOrigReadValue(strongPlayVC, @"bsModel");
-        if (DYOrigSameBSModel(currentBSModel, best)) {
-            if (resume > 0.4) {
-                SEL seekSelector = NSSelectorFromString(@"setPlayerSeekTime:completion:");
-                if ([strongPlayVC respondsToSelector:seekSelector]) {
-                    ((void (*)(id, SEL, double, id))objc_msgSend)(strongPlayVC, seekSelector, resume, nil);
-                }
-            }
-            DY778SuccessToast(@"已切换至原画播放");
-            return;
-        }
-        DYOrigPresentFallback(urlString, resume);
-    });
-}
-
-#pragma mark - 长按面板注入
-
 static void DYOrigMarkGroup(id group) {
     if (group) objc_setAssociatedObject(group, &kDYOrigGroupMarkerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -281,18 +993,18 @@ static BOOL DYOrigIsMarkedGroup(id group) {
     return group ? [objc_getAssociatedObject(group, &kDYOrigGroupMarkerKey) boolValue] : NO;
 }
 
-static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme) {
+static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme, BOOL isModern) {
     if (!groups) groups = @[];
     if (!DYEnhanceOriginalPlaybackOn() || !aweme) return groups;
     Class itemClass = NSClassFromString(@"AWELongPressPanelBaseViewModel");
     Class groupClass = NSClassFromString(@"AWELongPressPanelViewGroupModel");
     if (!itemClass || !groupClass) return groups;
 
-    id awemeType = DYOrigReadValue(aweme, @"awemeType");
-    if ([awemeType respondsToSelector:@selector(integerValue)] && [awemeType integerValue] == 68) return groups;
-    id animatedInfo = DYOrigReadValue(aweme, @"animatedImageVideoInfo");
+    NSNumber *awemeType = DYOrigNumberValue(aweme, @"awemeType");
+    if (awemeType.integerValue == 68) return groups;
+    id animatedInfo = DYOrigCallObject(aweme, @"animatedImageVideoInfo");
     if (animatedInfo && animatedInfo != NSNull.null) return groups;
-    id video = DYOrigReadValue(aweme, @"video");
+    id video = DYOrigCallObject(aweme, @"video");
     if (!video || video == NSNull.null) return groups;
 
     for (id existing in groups) {
@@ -301,233 +1013,86 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme) {
 
     id item = [[itemClass alloc] init];
     if (!item) return groups;
-    [item setValue:aweme forKey:@"awemeModel"];
-    [item setValue:@(691) forKey:@"actionType"];
-    [item setValue:@"ic_play_outlined_20" forKey:@"duxIconName"];
-    [item setValue:@"原画播放" forKey:@"describeString"];
+    DYOrigSetKVC(item, @"awemeModel", aweme);
+    DYOrigSetKVC(item, @"actionType", @(691));
+    DYOrigSetKVC(item, @"duxIconName", @"ic_play_outlined_20");
+    DYOrigSetKVC(item, @"describeString", @"原画播放");
+
+    __weak id weakItem = item;
     void (^action)(void) = ^{
+        id itemRef = weakItem;
+        id targetAweme = DYOrigProp(itemRef, @"awemeModel") ?: aweme;
         DYOrigDismissLongPressPanel();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            DYOrigPlayAweme(aweme);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DYOrigPlayAweme(targetAweme);
         });
     };
-    SEL setActionSelector = NSSelectorFromString(@"setAction:");
-    if ([item respondsToSelector:setActionSelector]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(item, setActionSelector, action);
-    } else {
-        [item setValue:action forKey:@"action"];
-    }
+    DYOrigSetKVC(item, @"action", [action copy]);
 
     id group = [[groupClass alloc] init];
     if (!group) return groups;
     DYOrigMarkGroup(group);
-    [group setValue:@(11) forKey:@"groupType"];
-    [group setValue:@YES forKey:@"isModern"];
-    [group setValue:@[item] forKey:@"groupArr"];
+    DYOrigSetKVC(group, @"groupType", @(isModern ? 11 : 0));
+    if ([group respondsToSelector:NSSelectorFromString(@"setIsModern:")]) {
+        DYOrigSetKVC(group, @"isModern", @(isModern));
+    }
+    DYOrigSetKVC(group, @"groupArr", @[item]);
+
     NSMutableArray *result = [NSMutableArray arrayWithObject:group];
     [result addObjectsFromArray:groups];
-    return result;
+    return [result copy];
 }
-
-#pragma mark - 兜底全屏原画播放器
-
-@implementation DYOrigPlayerController {
-    NSURL *_url;
-    double _startTime;
-    AVPlayer *_player;
-    AVPlayerLayer *_playerLayer;
-    UIActivityIndicatorView *_spinner;
-    UILabel *_titleLabel;
-    UILabel *_hintLabel;
-    UIButton *_closeButton;
-    id _endObserver;
-    BOOL _started;
-}
-
-- (instancetype)initWithURL:(NSURL *)url startTime:(double)startTime {
-    self = [super initWithNibName:nil bundle:nil];
-    if (self) {
-        _url = url;
-        _startTime = startTime;
-    }
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = UIColor.blackColor;
-
-    _player = [AVPlayer playerWithURL:_url];
-    _player.automaticallyWaitsToMinimizeStalling = YES;
-    _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
-    _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
-    [self.view.layer addSublayer:_playerLayer];
-
-    _titleLabel = [[UILabel alloc] init];
-    _titleLabel.text = @"原画播放";
-    _titleLabel.textColor = UIColor.whiteColor;
-    _titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
-    _titleLabel.userInteractionEnabled = NO;
-    [self.view addSubview:_titleLabel];
-
-    _hintLabel = [[UILabel alloc] init];
-    _hintLabel.text = @"轻点暂停";
-    _hintLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
-    _hintLabel.font = [UIFont systemFontOfSize:12.0];
-    _hintLabel.textAlignment = NSTextAlignmentCenter;
-    _hintLabel.userInteractionEnabled = NO;
-    [self.view addSubview:_hintLabel];
-
-    _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    [_closeButton setTitle:@"完成" forState:UIControlStateNormal];
-    [_closeButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    _closeButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    _closeButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
-    _closeButton.layer.cornerRadius = 17.0;
-    _closeButton.clipsToBounds = YES;
-    [_closeButton addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_closeButton];
-
-    _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-    _spinner.color = UIColor.whiteColor;
-    _spinner.hidesWhenStopped = YES;
-    [self.view addSubview:_spinner];
-    [_spinner startAnimating];
-
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(togglePlay)];
-    [self.view addGestureRecognizer:tap];
-
-    __weak typeof(self) weakSelf = self;
-    _endObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
-                                                                   object:_player.currentItem
-                                                                    queue:NSOperationQueue.mainQueue
-                                                               usingBlock:^(NSNotification *note) {
-        (void)note;
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        [strongSelf->_player seekToTime:kCMTimeZero];
-        [strongSelf->_player play];
-    }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf) [strongSelf->_spinner stopAnimating];
-    });
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    if (_started) return;
-    _started = YES;
-    if (_startTime > 0.1) {
-        __weak typeof(self) weakSelf = self;
-        [_player seekToTime:CMTimeMakeWithSeconds(_startTime, 600)
-            toleranceBefore:kCMTimeZero
-             toleranceAfter:kCMTimeZero
-          completionHandler:^(BOOL finished) {
-            (void)finished;
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (strongSelf) [strongSelf->_player play];
-        }];
-    } else {
-        [_player play];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect bounds = self.view.bounds;
-    _playerLayer.frame = bounds;
-    CGFloat top = self.view.safeAreaInsets.top;
-    if (top < 20.0) top = 20.0;
-    CGFloat right = self.view.safeAreaInsets.right;
-    _titleLabel.frame = CGRectMake(20.0, top + 6.0, 140.0, 28.0);
-    _closeButton.frame = CGRectMake(CGRectGetWidth(bounds) - right - 16.0 - 68.0, top + 2.0, 68.0, 34.0);
-    _spinner.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-    CGFloat bottom = self.view.safeAreaInsets.bottom;
-    _hintLabel.frame = CGRectMake(20.0, CGRectGetHeight(bounds) - bottom - 40.0, CGRectGetWidth(bounds) - 40.0, 22.0);
-}
-
-- (void)togglePlay {
-    if (_player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
-        [_player pause];
-        _hintLabel.text = @"轻点继续播放";
-    } else {
-        [_player play];
-        _hintLabel.text = @"轻点暂停";
-    }
-}
-
-- (void)closeTapped {
-    [_player pause];
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];
-    [_player pause];
-}
-
-- (void)dealloc {
-    if (_endObserver) [NSNotificationCenter.defaultCenter removeObserver:_endObserver];
-}
-
-- (BOOL)prefersStatusBarHidden {
-    return YES;
-}
-
-@end
 
 #pragma mark - Hooks
 
-%group DYEnhOrigVideoHooks
-%hook AWEVideoModel
-- (id)awe_playBSModel {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel == self) return DYOrigForcedBSModel;
-    return %orig;
-}
-- (id)awe_playBSModelBandwidthFactor:(double)factor {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel == self) return DYOrigForcedBSModel;
-    return %orig;
-}
-- (id)playBSModel {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel == self) return DYOrigForcedBSModel;
-    return %orig;
-}
-- (id)__playBSModel {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel == self) return DYOrigForcedBSModel;
-    return %orig;
-}
-- (id)__playBSModelBandwidthFactor:(double)factor {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel == self) return DYOrigForcedBSModel;
-    return %orig;
-}
-%end
-
+%group DYOrigPlayerTrackHooks
 %hook AWEPlayVideoViewController
-- (id)selectPlayVideoBSModelWithCurrentBSModel:(id)currentBSModel currentGearType:(unsigned long long)gearType enableSR:(BOOL)enableSR {
-    if (DYEnhanceOriginalPlaybackOn() && DYOrigForcedBSModel && DYOrigForcedVideoModel) {
-        id videoModel = DYOrigReadValue(self, @"videoModel");
-        if (!videoModel) videoModel = DYOrigReadValue(self, @"video");
-        if (videoModel == DYOrigForcedVideoModel) return DYOrigForcedBSModel;
-    }
-    return %orig;
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    DYOrigTrackPlayer(self);
+}
+- (void)playerPrepareWithModel:(id)model {
+    %orig(model);
+    DYOrigTrackPlayer(self);
+}
+%end
+
+%hook AWEDPlayerViewController_Merge
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    DYOrigTrackPlayer(self);
+}
+- (void)playerPrepareWithModel:(id)model {
+    %orig(model);
+    DYOrigTrackPlayer(self);
+}
+%end
+
+%hook AWEDPlayerFeedPlayerViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    DYOrigTrackPlayer(self);
+}
+- (void)playerPrepareWithModel:(id)model {
+    %orig(model);
+    DYOrigTrackPlayer(self);
 }
 %end
 %end
 
-%group DYEnhOrigModernPanelHooks
+%group DYOrigModernPanelHooks
 %hook AWEModernLongPressPanelTableViewController
 - (NSArray *)dataArray {
     NSArray *original = %orig;
-    return DYOrigInjectItemIntoGroups(original, DYOrigReadValue(self, @"awemeModel"));
+    return DYOrigInjectItemIntoGroups(original, DYOrigProp(self, @"awemeModel"), YES);
 }
 %end
 
 %hook AWEModernLongPressHorizontalSettingCell
 - (CGSize)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
-    id group = DYOrigReadValue(self, @"longPressViewGroupModel");
+    id group = DYOrigProp(self, @"longPressViewGroupModel");
     if (DYOrigIsMarkedGroup(group)) {
-        id data = DYOrigReadValue(self, @"dataArray");
+        id data = DYOrigProp(self, @"dataArray");
         if ([data isKindOfClass:NSArray.class]) {
             NSInteger count = (NSInteger)((NSArray *)data).count;
             if (count > 0) return CGSizeMake(collectionView.bounds.size.width / count, 73.0);
@@ -540,9 +1105,9 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme) {
 
 %hook AWEModernLongPressInteractiveCell
 - (CGSize)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
-    id group = DYOrigReadValue(self, @"longPressViewGroupModel");
+    id group = DYOrigProp(self, @"longPressViewGroupModel");
     if (DYOrigIsMarkedGroup(group)) {
-        id data = DYOrigReadValue(self, @"dataArray");
+        id data = DYOrigProp(self, @"dataArray");
         if ([data isKindOfClass:NSArray.class]) {
             NSInteger count = (NSInteger)((NSArray *)data).count;
             if (count > 0) {
@@ -557,11 +1122,24 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme) {
 %end
 %end
 
+%group DYOrigClassicPanelHooks
+%hook AWELongPressPanelTableViewController
+- (NSArray *)dataArray {
+    NSArray *original = %orig;
+    id aweme = DYOrigCallObject(self, @"awemeModel");
+    return DYOrigInjectItemIntoGroups(original, aweme, NO);
+}
+%end
+%end
+
 %ctor {
-    if (NSClassFromString(@"AWEVideoModel") && NSClassFromString(@"AWEPlayVideoViewController")) {
-        %init(DYEnhOrigVideoHooks);
+    if (NSClassFromString(@"AWEPlayVideoViewController") || NSClassFromString(@"AWEDPlayerViewController_Merge")) {
+        %init(DYOrigPlayerTrackHooks);
     }
     if (NSClassFromString(@"AWEModernLongPressPanelTableViewController")) {
-        %init(DYEnhOrigModernPanelHooks);
+        %init(DYOrigModernPanelHooks);
+    }
+    if (NSClassFromString(@"AWELongPressPanelTableViewController")) {
+        %init(DYOrigClassicPanelHooks);
     }
 }
