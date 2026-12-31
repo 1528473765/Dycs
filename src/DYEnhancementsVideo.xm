@@ -119,12 +119,12 @@ static BOOL DYEnhPrepareTableForController(UIViewController *controller, UITable
     table.frame = adjusted;
     return YES;
 }
-static UIView *DYEnhTableForView(UIView *view) {
+static UITableView *DYEnhTableForView(UIView *view) {
     Class cls = NSClassFromString(@"AWEFeedDataSafeTableView");
     if (!cls) return nil;
     UIView *ancestor = view.superview;
     for (NSUInteger i = 0; ancestor && i < 8; i++, ancestor = ancestor.superview) {
-        if ([ancestor isKindOfClass:cls]) return ancestor;
+        if ([ancestor isKindOfClass:cls]) return (UITableView *)ancestor;
     }
     return nil;
 }
