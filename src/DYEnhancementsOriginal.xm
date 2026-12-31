@@ -10,7 +10,10 @@ static char kDYOrigGroupMarkerKey;
 static id DYOrigForcedVideoModel = nil;
 static id DYOrigForcedBSModel = nil;
 
-@class DYOrigPlayerController;
+@interface DYOrigPlayerController : UIViewController
+- (instancetype)initWithURL:(NSURL *)url startTime:(double)startTime;
+@end
+
 static void DYOrigPlayAweme(id aweme);
 static void DYOrigDismissLongPressPanel(void);
 static void DYOrigPresentFallback(NSString *urlString, double startTime);
@@ -327,10 +330,6 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme) {
 }
 
 #pragma mark - 兜底全屏原画播放器
-
-@interface DYOrigPlayerController : UIViewController
-- (instancetype)initWithURL:(NSURL *)url startTime:(double)startTime;
-@end
 
 @implementation DYOrigPlayerController {
     NSURL *_url;
