@@ -1,4 +1,4 @@
-// DYGlassSettings.m — 液态玻璃设置页：悬浮玻璃底栏、底栏上下位置、底栏样式与拍摄按钮。
+// DYGlassSettings.m — 液态玻璃设置页：悬浮玻璃底栏、修改底栏高度、底栏样式与拍摄按钮。
 
 #import "DYGlassSettings.h"
 #import "DYGlassAppearance.h"
@@ -7,15 +7,36 @@
 #import "DY778Core.h"
 
 #import <math.h>
+#import <objc/runtime.h>
 
 @interface AWESettingItemModel : NSObject
 @property (nonatomic, copy) NSString *detail;
 @end
 
-static NSString *DYGlassOffsetText(CGFloat value) {
-    if (fabs(value) < 0.05) return @"默认";
-    if (value > 0) return [NSString stringWithFormat:@"上移 %.0fpt", value];
-    return [NSString stringWithFormat:@"下移 %.0fpt", -value];
+@interface DYGlassSliderRelay : NSObject
+@property (nonatomic, copy) void (^block)(UISlider *slider);
+- (void)changed:(UISlider *)sender;
+@end
+
+@implementation DYGlassSliderRelay
+- (void)changed:(UISlider *)sender {
+    if (self.block) self.block(sender);
+}
+@end
+
+static char kDYGlassSliderRelayKey;
+
+static NSString *DYGlassHeightText(CGFloat value) {
+    if (fabs(value) < 0.5) return @"默认";
+    if (value > 0) return [NSString stringWithFormat:@"增高 %.0fpt", value];
+    return [NSString stringWithFormat:@"压低 %.0fpt", -value];
+}
+
+static NSString *DYGlassHeightCurrentText(void) {
+    CGFloat delta = (CGFloat)DY778Number(DYGlassTabBarHeightKey);
+    if (!isfinite(delta)) delta = 0;
+    delta = round(MAX(DYGlassTabBarHeightDeltaMinimum, MIN(DYGlassTabBarHeightDeltaMaximum, delta)));
+    return DYGlassHeightText(delta);
 }
 
 // 选项弹层可能还在收起、顶部仍是 UIAlertController；取它下面的设置页来承接相册与裁剪页。
@@ -38,34 +59,99 @@ static NSString *DYGlassPlusStyleLabel(DYGlassPlusStyle style) {
     return @"默认";
 }
 
-static void DYGlassShowOffsetEditor(UIViewController *presenter, id item) {
+static void DYGlassShowHeightEditor(UIViewController *presenter, id item) {
     if (!presenter || !item) return;
-    CGFloat current = (CGFloat)DY778Number(DYGlassTabBarOffsetKey);
+    CGFloat current = (CGFloat)DY778Number(DYGlassTabBarHeightKey);
     if (!isfinite(current)) current = 0;
-    current = MAX(DYGlassTabBarOffsetMinimum, MIN(DYGlassTabBarOffsetMaximum, current));
-    NSString *message = [NSString stringWithFormat:@"输入 pt 数值，范围 %.0f ~ %+.0f，正数上移、负数下移",
-                         DYGlassTabBarOffsetMinimum, DYGlassTabBarOffsetMaximum];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"底栏上下位置"
-                                                                   message:message
+    current = round(MAX(DYGlassTabBarHeightDeltaMinimum, MIN(DYGlassTabBarHeightDeltaMaximum, current)));
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"修改底栏高度"
+                                                                   message:@"向左压低 / 向右增高"
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-        textField.text = [NSString stringWithFormat:@"%.0f", round(current)];
-        textField.placeholder = @"0";
-        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak UIAlertController *weakAlert = alert;
+
+    UIViewController *box = [[UIViewController alloc] init];
+    box.preferredContentSize = CGSizeMake(300.0, 104.0);
+
+    UILabel *rowLabel = [[UILabel alloc] init];
+    rowLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    rowLabel.textColor = UIColor.labelColor;
+    rowLabel.text = @"修改底栏高度";
+    rowLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *valueLabel = [[UILabel alloc] init];
+    valueLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+    valueLabel.textColor = UIColor.secondaryLabelColor;
+    valueLabel.textAlignment = NSTextAlignmentRight;
+    valueLabel.text = DYGlassHeightText(current);
+    valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [valueLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [valueLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = (float)DYGlassTabBarHeightDeltaMinimum;
+    slider.maximumValue = (float)DYGlassTabBarHeightDeltaMaximum;
+    slider.value = (float)current;
+    slider.continuous = YES;
+    slider.translatesAutoresizingMaskIntoConstraints = NO;
+    slider.accessibilityLabel = @"修改底栏高度";
+
+    UILabel *hintLabel = [[UILabel alloc] init];
+    hintLabel.font = [UIFont systemFontOfSize:12.0];
+    hintLabel.textColor = UIColor.secondaryLabelColor;
+    hintLabel.numberOfLines = 0;
+    hintLabel.text = @"中间 0 为抖音默认高度；向左压低，向右增高。";
+    hintLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIView *content = box.view;
+    [content addSubview:rowLabel];
+    [content addSubview:valueLabel];
+    [content addSubview:slider];
+    [content addSubview:hintLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [rowLabel.topAnchor constraintEqualToAnchor:content.topAnchor constant:4.0],
+        [rowLabel.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0],
+        [rowLabel.heightAnchor constraintEqualToConstant:22.0],
+
+        [valueLabel.centerYAnchor constraintEqualToAnchor:rowLabel.centerYAnchor],
+        [valueLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:rowLabel.trailingAnchor constant:8.0],
+        [valueLabel.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0],
+
+        [slider.topAnchor constraintEqualToAnchor:rowLabel.bottomAnchor constant:6.0],
+        [slider.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0],
+        [slider.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0],
+        [slider.heightAnchor constraintEqualToConstant:30.0],
+
+        [hintLabel.topAnchor constraintEqualToAnchor:slider.bottomAnchor constant:4.0],
+        [hintLabel.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16.0],
+        [hintLabel.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16.0],
+        [hintLabel.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-4.0]
+    ]];
+    [alert setValue:box forKey:@"contentViewController"];
+
     __weak id weakItem = item;
-    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        double value = weakAlert.textFields.firstObject.text.doubleValue;
-        if (!isfinite(value)) value = 0;
-        value = round(MAX(DYGlassTabBarOffsetMinimum, MIN(DYGlassTabBarOffsetMaximum, value)));
-        DY778Set(DYGlassTabBarOffsetKey, @(value));
-        AWESettingItemModel *strongItem = weakItem;
-        if (strongItem) strongItem.detail = DYGlassOffsetText((CGFloat)value);
-        DYNativeSettingsRefreshPage(presenter);
+    __weak UIViewController *weakPresenter = presenter;
+    __weak UILabel *weakValue = valueLabel;
+    void (^applyValue)(float) = ^(float raw) {
+        NSInteger next = (NSInteger)lroundf(raw);
+        next = MAX((NSInteger)DYGlassTabBarHeightDeltaMinimum,
+                   MIN((NSInteger)DYGlassTabBarHeightDeltaMaximum, next));
+        DY778Set(DYGlassTabBarHeightKey, @(next));
+        weakValue.text = DYGlassHeightText((CGFloat)next);
         DYGlassTabBarRefresh();
+    };
+
+    DYGlassSliderRelay *relay = [[DYGlassSliderRelay alloc] init];
+    relay.block = ^(UISlider *sender) { applyValue(sender.value); };
+    objc_setAssociatedObject(slider, &kDYGlassSliderRelayKey, relay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [slider addTarget:relay action:@selector(changed:) forControlEvents:UIControlEventValueChanged];
+
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+                                            handler:^(__unused UIAlertAction *action) {
+        AWESettingItemModel *strongItem = weakItem;
+        if (strongItem) strongItem.detail = DYGlassHeightCurrentText();
+        UIViewController *strongPresenter = weakPresenter;
+        if (strongPresenter) DYNativeSettingsRefreshPage(strongPresenter);
     }]];
     alert.overrideUserInterfaceStyle = DYNativeSettingsThemeStyle();
     [presenter presentViewController:alert animated:YES completion:nil];
@@ -84,21 +170,18 @@ UIViewController *DYCreateGlassSettingsController(void) {
         DYGlassTabBarRefresh();
     });
 
-    __weak id weakOffsetItem = nil;
-    CGFloat offset = (CGFloat)DY778Number(DYGlassTabBarOffsetKey);
-    if (!isfinite(offset)) offset = 0;
-    offset = MAX(DYGlassTabBarOffsetMinimum, MIN(DYGlassTabBarOffsetMaximum, offset));
-    id offsetItem = DYNativeSettingsMakeAction(@"glass.tabBarOffset", @"底栏上下位置", DYGlassOffsetText(offset),
+    __weak id weakHeightItem = nil;
+    id heightItem = DYNativeSettingsMakeAction(@"glass.tabBarHeight", @"修改底栏高度", DYGlassHeightCurrentText(),
                                                ^(UIViewController *presenter) {
-        DYGlassShowOffsetEditor(presenter, weakOffsetItem);
+        DYGlassShowHeightEditor(presenter, weakHeightItem);
     });
-    weakOffsetItem = offsetItem;
+    weakHeightItem = heightItem;
 
     NSMutableArray *barItems = [NSMutableArray array];
     if (glassItem) [barItems addObject:glassItem];
-    if (offsetItem) [barItems addObject:offsetItem];
+    if (heightItem) [barItems addObject:heightItem];
     NSString *barFooter = glassAvailable
-        ? @"悬浮底栏、右侧拍摄圆键与抖音底栏共用液态玻璃材质；模糊玻璃使用系统 Regular，清透玻璃显示更多背后内容。底栏上下位置：正数上移、负数下移，胶囊与拍摄圆键一起移动。"
+        ? @"悬浮底栏、右侧拍摄圆键与抖音底栏共用液态玻璃材质；模糊玻璃使用系统 Regular，清透玻璃显示更多背后内容。修改底栏高度：中间 0 为抖音默认位置，向左压低（整条底栏下移）、向右增高（整条底栏上移），胶囊与拍摄圆键一起移动。"
         : @"液态玻璃底栏需要 iOS 26 及以上系统，当前系统版本不支持，开关不会生效。";
     id barSection = DYNativeSettingsMakeSection(@"液态玻璃底栏", barFooter, barItems);
     if (barSection) [sections addObject:barSection];

@@ -11,7 +11,7 @@
 
 NSString *const DYGlassTabBarKey = @"glass.tabBar";
 NSString *const DYGlassTabBarClearKey = @"glass.tabBarClear";
-NSString *const DYGlassTabBarOffsetKey = @"glass.tabBarOffset";
+NSString *const DYGlassTabBarHeightKey = @"glass.tabBarHeight";
 NSString *const DYGlassTabBarStyleKey = @"glass.tabBarStyle";
 NSString *const DYGlassPlusStyleKey = @"glass.plusStyle";
 

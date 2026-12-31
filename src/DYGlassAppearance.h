@@ -22,8 +22,8 @@ typedef NS_ENUM(NSInteger, DYGlassPlusStyle) {
 /// 悬浮玻璃底栏总开关与清透档。
 FOUNDATION_EXPORT NSString *const DYGlassTabBarKey;
 FOUNDATION_EXPORT NSString *const DYGlassTabBarClearKey;
-/// 液态玻璃底栏上下位置（pt，正数上移、负数下移）。
-FOUNDATION_EXPORT NSString *const DYGlassTabBarOffsetKey;
+/// 液态玻璃底栏高度调节（pt 整数增量）：0 为抖音默认高度，负数压低、正数增高。
+FOUNDATION_EXPORT NSString *const DYGlassTabBarHeightKey;
 /// 底栏样式（整数）：0 默认 / 1 单图标 / 2 图标 + 文字。
 FOUNDATION_EXPORT NSString *const DYGlassTabBarStyleKey;
 /// 拍摄按钮（整数）：0 默认 / 1 新图标 / 2 新双色图标 / 3 自定义图片。

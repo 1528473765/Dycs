@@ -39,8 +39,8 @@ static const CGFloat kDYGlassPlatterFallbackInset = 21.0;
 static const CGFloat kDYGlassTabButtonFallbackWidth = 94.0;
 static const CGFloat kDYGlassTabButtonFallbackPad = 4.0;
 
-const CGFloat DYGlassTabBarOffsetMinimum = -20.0;
-const CGFloat DYGlassTabBarOffsetMaximum = 40.0;
+const CGFloat DYGlassTabBarHeightDeltaMinimum = -20.0;
+const CGFloat DYGlassTabBarHeightDeltaMaximum = 40.0;
 
 #pragma mark - 状态
 
@@ -120,11 +120,11 @@ static BOOL DYGlassTabBarUsesClear(void) {
     return DYGlassOSAvailable() && DY778Bool(DYGlassTabBarClearKey);
 }
 
-// 液态玻璃底栏上下位置（pt）：正数上移、负数下移，钳在允许范围内。
-static CGFloat DYGlassVerticalOffset(void) {
-    double value = DY778Number(DYGlassTabBarOffsetKey);
+// 液态玻璃底栏整体上下调节（pt）：0 为抖音默认位置，正数整组上移、负数整组下移，钳在允许范围内。
+static CGFloat DYGlassHeightDelta(void) {
+    double value = DY778Number(DYGlassTabBarHeightKey);
     if (!isfinite(value)) return 0.0;
-    return (CGFloat)MAX(DYGlassTabBarOffsetMinimum, MIN(DYGlassTabBarOffsetMaximum, value));
+    return (CGFloat)MAX(DYGlassTabBarHeightDeltaMinimum, MIN(DYGlassTabBarHeightDeltaMaximum, value));
 }
 
 #pragma mark - 材质
@@ -835,7 +835,7 @@ static CGFloat DYGlassFadeFactor(UIView *view) {
 
 // 胶囊与圆键作为一组水平居中，项目少了只缩短胶囊。UITabBar 宽度按目标胶囊宽 + 两侧内缩写入后立即布局再量。
 // 带变换后 UITabBar 的 frame 无定义，宽度写 bounds、位置写 center；写入先比较，避免形成布局环。
-// 底栏上下位置：offset 为正时整组上移（胶囊与圆键一起），为负时下移。
+// 底栏上下调节：整条底栏（胶囊与拍摄圆键）一起上移或下移。
 static void DYGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger reference) API_AVAILABLE(ios(26.0)) {
     CGSize size = douyinBar.bounds.size;
     if (DYGlassMetricChanged(size.width, gMetricsBarWidth)) {
@@ -872,8 +872,8 @@ static void DYGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     BOOL measured = CGRectGetWidth(platter) > 0.0;
     CGFloat capsule = measured ? CGRectGetWidth(platter) : target;
     CGFloat capsuleX = measured ? CGRectGetMinX(platter) : gMetrics.inset;
-    // 默认几何下胶囊的底边，再叠加「上下位置」调节：offset 为正时整组上移、为负时下移。
-    CGFloat offset = DYGlassVerticalOffset();
+    // 上下调节：offset 为正时整组上移（胶囊与圆键一起），为负时整组下移。
+    CGFloat offset = DYGlassHeightDelta();
     CGFloat bottom = gMetrics.top + gMetrics.height - offset;
     CGFloat diameter = gMetrics.height;
     CGFloat group = capsule + (available ? kDYGlassPlusKeyGap + diameter : 0.0);
