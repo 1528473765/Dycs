@@ -43,7 +43,8 @@ NSDictionary *DY778DefaultValues(void) {
         @"enhance.videoFullscreen": @NO, @"enhance.progressAlwaysVisible": @NO,
         @"enhance.progressPlayedOnly": @NO, @"enhance.progressTimeStyle": @0,
         @"enhance.modernLongPressPanel": @NO, @"enhance.longPressPanelBlur": @NO,
-        @"enhance.longPressPanelDark": @NO, @"enhance.originalPlayback": @YES
+        @"enhance.longPressPanelDark": @NO, @"enhance.originalPlayback": @YES,
+        @"enhance.originalParsePlayback": @YES
     };
 }
 
