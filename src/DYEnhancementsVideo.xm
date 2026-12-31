@@ -4,6 +4,10 @@
 #import <objc/runtime.h>
 #import <math.h>
 
+@interface AWEPlayInteractionLandscapeFeedController : UIViewController
+@property (nonatomic, strong) UIView *landscapeEntryView;
+@end
+
 static const CGFloat kDYEnhGeometryTolerance = 0.5;
 static const CGFloat kDYEnhMinFullscreenAspect = 1.70;
 static const long long kDYEnhAwemeTypeImage = 68;
@@ -504,9 +508,134 @@ void DYEnhanceVideoRestore(void) {
     for (UIView *container in gDYEnhLiveContainers.allObjects) DYEnhSyncLiveChrome(container);
 }
 
+#pragma mark - 横屏「全屏观看」胶囊防压视频修正
+
+static BOOL gDYEnhAdjustingEntryFrame = NO;
+
+static Class DYEnhLandscapeEntryClass(void) {
+    static Class cls;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ cls = NSClassFromString(@"AWELandscapeFeedEntryView"); });
+    return cls;
+}
+
+static AWEDPlayerViewController_Merge *DYEnhMergeInHierarchy(UIView *root, NSUInteger depth) {
+    if (!root || depth == 0 || root.hidden) return nil;
+    for (UIView *sub in root.subviews) {
+        UIResponder *owner = sub.nextResponder;
+        if (owner && [owner isKindOfClass:DYEnhMergeClass()]) {
+            AWEDPlayerViewController_Merge *merge = (AWEDPlayerViewController_Merge *)owner;
+            if (merge.viewIfLoaded) return merge;
+        }
+    }
+    for (UIView *sub in root.subviews) {
+        AWEDPlayerViewController_Merge *merge = DYEnhMergeInHierarchy(sub, depth - 1);
+        if (merge) return merge;
+    }
+    return nil;
+}
+
+static AWEDPlayerViewController_Merge *DYEnhMergeForEntryView(UIView *entry) {
+    if (!entry) return nil;
+    UIView *scope = DYEnhCellContentView(entry) ?: entry.superview;
+    AWEDPlayerViewController_Merge *merge = scope ? DYEnhMergeInHierarchy(scope, 12) : nil;
+    if (merge) return merge;
+    for (UIResponder *r = entry.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:DYEnhMergeClass()]) return (AWEDPlayerViewController_Merge *)r;
+    }
+    return nil;
+}
+
+static double DYEnhVisibleVideoBottomInWindow(AWEDPlayerViewController_Merge *merge) {
+    if (!merge || !DYEnhanceVideoFullscreenOn()) return NAN;
+    UIView *mv = merge.viewIfLoaded;
+    if (!mv || !mv.window || merge.hasInlandscape) return NAN;
+    if ([merge respondsToSelector:@selector(isInLandscapeFeedStatus)] && [merge isInLandscapeFeedStatus]) return NAN;
+    AWEAwemeModel *model = merge.model;
+    if (!model || model.awemeType == kDYEnhAwemeTypeImage) return NAN;
+    double vw = model.video.width.doubleValue, vh = model.video.height.doubleValue;
+    // 仅针对横向视频（宽大于高）出现的「全屏观看」入口。
+    if (!(vw > vh && vh > 0)) return NAN;
+    double aspect = vw / vh;
+    CGRect mvWin = [mv convertRect:mv.bounds toView:nil];
+    if (mvWin.size.width <= 0 || mvWin.size.height <= 0) return NAN;
+
+    // 优先匹配播放器内真实渲染画面的底边（宽高比贴合且宽度铺满的视图），匹配不到再按居中 letterbox 计算。
+    double bestBottom = NAN, bestScore = CGFLOAT_MAX;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:mv.subviews];
+    NSUInteger visited = 0;
+    while (stack.count && visited++ < 120) {
+        UIView *sub = stack.lastObject;
+        [stack removeLastObject];
+        if (!sub.hidden) {
+            if (sub.alpha >= 0.05) {
+                CGRect sb = [sub convertRect:sub.bounds toView:nil];
+                double sh = sb.size.height, sw = sb.size.width;
+                if (sw >= mvWin.size.width * 0.98 && sh > 40.0 && sh <= mvWin.size.height + 1.0
+                    && fabs(sw / sh - aspect) < 0.04) {
+                    double expectedTop = mvWin.origin.y + (mvWin.size.height - sh) * 0.5;
+                    double score = fabs(CGRectGetMinY(sb) - expectedTop);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestBottom = CGRectGetMaxY(sb);
+                    }
+                }
+            }
+            [stack addObjectsFromArray:sub.subviews];
+        }
+    }
+    if (!isnan(bestBottom) && isfinite(bestBottom) && bestBottom > 0) return bestBottom;
+    double dispH = MIN(mvWin.size.height, mvWin.size.width / aspect);
+    return mvWin.origin.y + (mvWin.size.height + dispH) * 0.5;
+}
+
+static CGRect DYEnhAdjustLandscapeEntryFrame(UIView *entry, CGRect frame) {
+    if (!DYEnhanceVideoFullscreenOn() || gDYEnhAdjustingEntryFrame || !NSThread.isMainThread) return CGRectNull;
+    if (!entry || !entry.superview || !entry.window || !CGAffineTransformIsIdentity(entry.transform)) return CGRectNull;
+    CGFloat height = CGRectGetHeight(frame), width = CGRectGetWidth(frame);
+    if (width <= 0 || height <= 0) return CGRectNull;
+
+    double videoBottomWin = DYEnhVisibleVideoBottomInWindow(DYEnhMergeForEntryView(entry));
+    if (isnan(videoBottomWin) || !isfinite(videoBottomWin)) return CGRectNull;
+
+    CGRect frameInWin = [entry.superview convertRect:frame toView:nil];
+    CGFloat topWin = CGRectGetMinY(frameInWin);
+    CGFloat minTopWin = (CGFloat)videoBottomWin + 12.0;
+    // 只在胶囊压到视频下边缘（或已进入视频画面）时下推到视频下方 12pt；原生位置正常不动。
+    if (topWin >= minTopWin - 1.0) return CGRectNull;
+    CGFloat windowH = CGRectGetHeight(entry.window.bounds);
+    if (windowH > 0 && minTopWin + height > windowH - 95.0) return CGRectNull;
+    if (minTopWin < 60.0) return CGRectNull;
+
+    frame.origin.y += (minTopWin - topWin);
+    return frame;
+}
+
+static void DYEnhSyncLandscapeEntry(UIView *entry) {
+    if (!entry || !DYEnhanceVideoFullscreenOn() || gDYEnhAdjustingEntryFrame) return;
+    CGRect adjusted = DYEnhAdjustLandscapeEntryFrame(entry, entry.frame);
+    if (CGRectIsNull(adjusted)) return;
+    gDYEnhAdjustingEntryFrame = YES;
+    entry.frame = adjusted;
+    gDYEnhAdjustingEntryFrame = NO;
+}
+
+static void DYEnhScheduleLandscapeEntrySync(UIView *entry) {
+    if (!entry || !DYEnhanceVideoFullscreenOn()) return;
+    DYEnhSyncLandscapeEntry(entry);
+    __weak UIView *weakEntry = entry;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DYEnhSyncLandscapeEntry(weakEntry);
+    });
+}
+
 #pragma mark - 全局布局钩子
 
 static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
+    Class entryClass = DYEnhLandscapeEntryClass();
+    if (entryClass && [view isKindOfClass:entryClass]) {
+        return DYEnhAdjustLandscapeEntryFrame(view, frame);
+    }
     UIResponder *owner = view.nextResponder;
     if (!owner) return CGRectNull;
     if ([owner isKindOfClass:DYEnhMergeClass()]) {
@@ -794,6 +923,23 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
 %end
 %end
 
+%group DYEnhLandscapeEntryHooks
+%hook AWEPlayInteractionLandscapeFeedController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DYEnhScheduleLandscapeEntrySync(self.landscapeEntryView);
+}
+- (void)updateLandscapeFeedEntryView:(id)arg1 {
+    %orig(arg1);
+    DYEnhScheduleLandscapeEntrySync(self.landscapeEntryView);
+}
+- (void)realUpdateEntryLayoutIfNeededAnimated:(BOOL)animated forbidVideoMoveUp:(BOOL)forbidVideoMoveUp forceUpdate:(BOOL)forceUpdate {
+    %orig(animated, forbidVideoMoveUp, forceUpdate);
+    DYEnhScheduleLandscapeEntrySync(self.landscapeEntryView);
+}
+%end
+%end
+
 %group DYEnhQuickReplayHooks
 %hook AWEIMFeedVideoQuickReplayInputViewController
 - (void)viewDidLayoutSubviews {
@@ -843,6 +989,9 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
         %init(DYEnhDetailBarFillHooks);
     }
     if (NSClassFromString(@"AWEIMFeedVideoQuickReplayInputViewController")) %init(DYEnhQuickReplayHooks);
+    if (NSClassFromString(@"AWEPlayInteractionLandscapeFeedController") && NSClassFromString(@"AWELandscapeFeedEntryView")) {
+        %init(DYEnhLandscapeEntryHooks);
+    }
 }
 
 void DYEnhancementsRefresh(void) {

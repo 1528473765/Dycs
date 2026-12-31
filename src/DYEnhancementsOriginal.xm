@@ -1233,6 +1233,48 @@ static BOOL DYOrigIsMarkedGroup(id group) {
     return group ? [objc_getAssociatedObject(group, &kDYOrigGroupMarkerKey) boolValue] : NO;
 }
 
+// 抖音优化等插件注入的长按「原画播放」也固定叫这个名字；若同时开启会出现两个同名单项。
+// 注入前过滤掉其他组里的同名插件项（保留原生分组与其他功能），保证面板里只显示我们这一套。
+static BOOL DYOrigIsOriginalPanelTitle(id title) {
+    if (![title isKindOfClass:NSString.class]) return NO;
+    return [(NSString *)title isEqualToString:@"原画播放"]
+        || [(NSString *)title isEqualToString:@"原画解析接口播放"];
+}
+
+static NSArray *DYOrigGroupsRemovingDuplicateOriginals(NSArray *groups, BOOL isModern) {
+    if (![groups isKindOfClass:NSArray.class] || groups.count == 0) return @[];
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:groups.count];
+    for (id group in groups) {
+        if (!DYOrigIsMarkedGroup(group)) {
+            id arr = DYOrigProp(group, @"groupArr");
+            if ([arr isKindOfClass:NSArray.class]) {
+                NSMutableArray *filtered = [NSMutableArray array];
+                BOOL removed = NO;
+                for (id item in (NSArray *)arr) {
+                    if (DYOrigIsOriginalPanelTitle(DYOrigProp(item, @"describeString"))) {
+                        removed = YES;
+                        continue;
+                    }
+                    [filtered addObject:item];
+                }
+                if (removed) {
+                    if (filtered.count == 0) continue;
+                    id copyGroup = [[[group class] alloc] init];
+                    if (copyGroup) {
+                        DYOrigSetKVC(copyGroup, @"groupType", DYOrigKVC(group, @"groupType") ?: @(0));
+                        DYOrigSetKVC(copyGroup, @"isModern", DYOrigKVC(group, @"isModern") ?: @(isModern));
+                        DYOrigSetKVC(copyGroup, @"groupArr", [filtered copy]);
+                        [result addObject:copyGroup];
+                        continue;
+                    }
+                }
+            }
+        }
+        [result addObject:group];
+    }
+    return [result copy];
+}
+
 static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSString *iconName, NSInteger actionType, BOOL isParse) {
     id item = [[itemClass alloc] init];
     if (!item) return nil;
@@ -1277,7 +1319,7 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme, BOOL isMod
 
     NSMutableArray *items = [NSMutableArray array];
     if (localOn) {
-        id item = DYOrigBuildPanelItem(itemClass, aweme, @"原画播放", @"ic_play_outlined_20", 691, NO);
+        id item = DYOrigBuildPanelItem(itemClass, aweme, @"原画播放", @"ic_playcircle_outlined", 691, NO);
         if (item) [items addObject:item];
     }
     if (parseOn) {
@@ -1295,8 +1337,8 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme, BOOL isMod
     }
     DYOrigSetKVC(group, @"groupArr", [items copy]);
 
-    NSMutableArray *result = [NSMutableArray arrayWithObject:group];
-    [result addObjectsFromArray:groups];
+    NSMutableArray *result = [NSMutableArray arrayWithArray:DYOrigGroupsRemovingDuplicateOriginals(groups, isModern)];
+    [result insertObject:group atIndex:0];
     return [result copy];
 }
 
