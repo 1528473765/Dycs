@@ -212,7 +212,7 @@ UIColor *DY778AccentForeground(void) {
 UIColor *DY778Background(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait) {
         return trait.userInterfaceStyle == UIUserInterfaceStyleDark ?
-            [UIColor colorWithRed:.055 green:.064 blue:.075 alpha:1] :
+            UIColor.blackColor :
             [UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
     }];
 }
@@ -220,7 +220,7 @@ UIColor *DY778Background(void) {
 UIColor *DY778CardBackground(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait) {
         return trait.userInterfaceStyle == UIUserInterfaceStyleDark ?
-            [UIColor colorWithRed:.105 green:.119 blue:.13 alpha:1] : UIColor.whiteColor;
+            [UIColor colorWithRed:.10980392 green:.10980392 blue:.11764706 alpha:1] : UIColor.whiteColor;
     }];
 }
 

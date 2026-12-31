@@ -318,13 +318,40 @@ static void DY778ShareSave(NSString *key,NSDictionary *data) {
     if (@available(iOS 13.0,*)) {
         UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
         [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor=dark?[UIColor colorWithRed:.055 green:.064 blue:.075 alpha:1]:[UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
+        appearance.backgroundColor=dark?UIColor.blackColor:[UIColor colorWithRed:.951 green:.965 blue:.966 alpha:1];
         appearance.shadowColor=UIColor.clearColor;
         appearance.titleTextAttributes=@{NSForegroundColorAttributeName:text};
         bar.standardAppearance=appearance; bar.scrollEdgeAppearance=appearance; bar.compactAppearance=appearance;
     }
     bar.tintColor=text;
     bar.barStyle=dark?UIBarStyleBlack:UIBarStyleDefault;
+    UILabel *titleLabel=[UILabel new];
+    titleLabel.text=self.title ?: @"配置分享栏按钮";
+    titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    titleLabel.textColor=text;
+    [titleLabel sizeToFit];
+    self.navigationItem.titleView=titleLabel;
+    UIImageSymbolConfiguration *symbolConfig=[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
+    UIImage *chevron=[UIImage systemImageNamed:@"chevron.left" withConfiguration:symbolConfig];
+    UIButton *back=[UIButton buttonWithType:UIButtonTypeSystem];
+    [back setImage:chevron forState:UIControlStateNormal];
+    [back setTitle:@"作品解析" forState:UIControlStateNormal];
+    [back setTitleColor:text forState:UIControlStateNormal];
+    back.tintColor=text;
+    back.titleLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
+    [back sizeToFit];
+    CGRect backFrame=back.frame;
+    backFrame.size.width+=6;
+    backFrame.size.height=MAX(36,backFrame.size.height);
+    back.frame=backFrame;
+    [back addTarget:self action:@selector(dyBackTapped) forControlEvents:UIControlEventTouchUpInside];
+    back.accessibilityLabel=@"返回作品解析";
+    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithCustomView:back];
+    self.navigationItem.hidesBackButton=YES;
+}
+- (void)dyBackTapped {
+    if (self.navigationController.viewControllers.count>1) [self.navigationController popViewControllerAnimated:YES];
+    else [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
@@ -826,7 +853,10 @@ static void DY778ShareShowResult(UIViewController *host,NSDictionary *result,NSU
     for (UIViewController *parent=top;parent;parent=parent.parentViewController) if (parent==host) { sameHost=YES; break; }
     if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || !host.viewIfLoaded.window ||
         !sameHost || top.presentedViewController || top.isBeingDismissed) {
-        DY778ShowToast(@"share.parse",[result[@"source"] hasPrefix:@"daily:"] ? @"请从日常作品分享栏重新打开解析" : @"解析完成，结果已缓存；可从该作品分享栏再次打开",NO,YES); return;
+        NSString *source=result[@"source"];
+        NSString *message=[source hasPrefix:@"daily:"] ? @"请从日常作品分享栏重新打开解析" :
+            ([source hasPrefix:@"local:"] ? @"请从作品分享栏重新打开解析" : @"解析完成，结果已缓存；可从该作品分享栏再次打开");
+        DY778ShowToast(@"share.parse",message,NO,YES); return;
     }
     DY778ShareParseCard *card=[DY778ShareParseCard new]; card.data=result;
     card.modalPresentationStyle=UIModalPresentationOverFullScreen; card.modalTransitionStyle=UIModalTransitionStyleCrossDissolve;
@@ -866,6 +896,24 @@ static void DY778SharePresent(UIViewController *panel,id context) {
         else show();
         return;
     }
+    NSString *endpoint=DY778String(@"shareParser.endpoint");
+    if (!endpoint.length) {
+        NSDictionary *localMedia=DY778ShareParserLocalMedia(aweme);
+        if (!DY778ShareHasData(localMedia)) {
+            DY778ShowToast(@"share.parse",@"内置接口未取得作品资料，请填写自定义解析接口",NO,NO); return;
+        }
+        __weak UIViewController *localHost=host;
+        dispatch_block_t show=^{
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (generation==DY778ShareParseGeneration) DY778ShareShowResult(localHost,localMedia,generation);
+            });
+        };
+        SEL dismiss=NSSelectorFromString(@"dismissAnimated:completion:");
+        if (DY778ShareCanDismiss(panel,dismiss)) ((void(*)(id,SEL,BOOL,id))objc_msgSend)(panel,dismiss,YES,[show copy]);
+        else if (panel.presentingViewController) [panel dismissViewControllerAnimated:YES completion:show];
+        else show();
+        return;
+    }
     if (!DY778ShareParserAllowsExternalParsing(aweme)) {
         DY778ShowToast(@"share.parse",@"当前作品明确非公开或受限，未发送至外部解析器",NO,NO); return;
     }
@@ -875,8 +923,6 @@ static void DY778SharePresent(UIViewController *panel,id context) {
     if (![@[@"http",@"https"] containsObject:shareURL.scheme.lowercaseString] || !shareURL.host.length) {
         DY778ShowToast(@"share.parse",@"未获取到当前作品链接",NO,NO); return;
     }
-    NSString *endpoint=DY778String(@"shareParser.endpoint");
-    if (!endpoint.length) { DY778ShowToast(@"share.parse",@"请先在作品解析中设置自定义解析接口",NO,NO); return; }
     if (![endpoint hasSuffix:@"url="]) { DY778ShowToast(@"share.parse",@"解析接口地址需以 url= 结尾",NO,NO); return; }
     NSCharacterSet *unreserved=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
     NSString *encoded=[url stringByAddingPercentEncodingWithAllowedCharacters:unreserved];

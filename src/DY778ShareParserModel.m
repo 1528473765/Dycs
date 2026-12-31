@@ -575,16 +575,17 @@ BOOL DY778ShareParserAllowsExternalParsing(id aweme) {
     return YES;
 }
 
-NSDictionary *DY778ShareParserDailyMedia(id aweme) {
-    if (!DY778ShareParserIsDailyWork(aweme)) return nil;
+static NSDictionary *DY778ShareParserLocalMediaCommon(id aweme, BOOL daily) {
+    if (!aweme) return nil;
+    NSString *prefix=daily ? @"daily:" : @"local:";
     NSString *source=DY778ShareModelText(DY778ShareModelPick(aweme,@[@"awemeID",@"awemeId",@"itemID"]));
-    NSMutableDictionary *result=[@{@"__dy778_share_parser_v2":@YES,@"source":[@"daily:" stringByAppendingString:source],
+    NSMutableDictionary *result=[@{@"__dy778_share_parser_v2":@YES,@"source":[prefix stringByAppendingString:source],
         @"title":DY778ShareModelText(DY778ShareModelValue(aweme,@"descriptionString"))} mutableCopy];
     result=[DY778ShareParserApplyingPostMetadata(result,aweme) mutableCopy];
     NSArray *items=DY778ShareParserMediaItems(result);
     if (items.count) {
-        if (!source.length) result[@"source"]=[@"daily:" stringByAppendingString:DY778ShareModelText(items.firstObject[@"imageURL"])];
-        return result;
+        if (!source.length) result[@"source"]=[prefix stringByAppendingString:DY778ShareModelText(items.firstObject[@"imageURL"])];
+        return [result copy];
     }
     id video=DY778ShareModelValue(aweme,@"video");
     NSString *url=DY778ShareModelFirstURL(video,@[@"playURL.originURLList",@"playURL.urlList",@"playURL.URLList",
@@ -612,8 +613,17 @@ NSDictionary *DY778ShareParserDailyMedia(id aweme) {
             @"playBSModel.playAddr.urlList",@"playBSModel.playURLList"]);
     }
     if (!url.length) return [result copy];
-    if (!source.length) result[@"source"]=[@"daily:" stringByAppendingString:url];
+    if (!source.length) result[@"source"]=[prefix stringByAppendingString:url];
     result[@"mediaItems"]=@[@{@"kind":@"video",@"imageURL":@"",@"videoURL":url,@"audioURL":audio ?: @"",
-        @"index":@0,@"label":@"日常作品",@"size":@""}];
-    return result;
+        @"index":@0,@"label":daily ? @"日常作品" : @"作品",@"size":@""}];
+    return [result copy];
+}
+
+NSDictionary *DY778ShareParserDailyMedia(id aweme) {
+    if (!DY778ShareParserIsDailyWork(aweme)) return nil;
+    return DY778ShareParserLocalMediaCommon(aweme, YES);
+}
+
+NSDictionary *DY778ShareParserLocalMedia(id aweme) {
+    return DY778ShareParserLocalMediaCommon(aweme, NO);
 }
