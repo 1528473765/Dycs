@@ -452,7 +452,7 @@ void DYPlaybackCleanApplyStack(UIView *stack) {
             DYBottomSyncBackgrounds(row, DY778Bool(kDYBottomTransparentKey));
         } else {
             NSString *key = DYCleanKeyForRow(row);
-            if (key) DYCleanApplyRow(row, DYCleanModeFor(key));
+            if (key) DYCleanApplyRow(row, key);
         }
         DYCleanEnumerateTagSubviews(element, ^(UIView *view, NSString *subKey) {
             DYCleanApplyManagedHidden(view, DYCleanModeFor(subKey));
