@@ -47,6 +47,10 @@
 @property (nonatomic, strong) UILabel *titleLabel;
 @end
 
+@interface AWEUIThemeManager : NSObject
++ (BOOL)isLightTheme;
+@end
+
 static char kDYNSViewModelKey;
 static char kDYNSPageTitleKey;
 static __weak UIViewController *gDYNSActivePage = nil;
@@ -54,7 +58,7 @@ static NSHashTable<UIViewController *> *gDYNSPages = nil;
 static BOOL gDYNSObserverInstalled = NO;
 
 static UIUserInterfaceStyle DYNSResolvedTheme(UIView *view) {
-    Class manager = NSClassFromString(@"AWEUIThemeManager");
+    id manager = NSClassFromString(@"AWEUIThemeManager");
     if (manager && [manager respondsToSelector:@selector(isLightTheme)]) {
         return [manager isLightTheme] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     }
