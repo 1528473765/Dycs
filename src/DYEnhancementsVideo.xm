@@ -8,6 +8,7 @@ static const CGFloat kDYEnhGeometryTolerance = 0.5;
 static const CGFloat kDYEnhMinFullscreenAspect = 1.70;
 static const long long kDYEnhAwemeTypeImage = 68;
 static char kDYEnhOriginalHeightKey;
+static char kDYEnhRowHeightKey;
 static char kDYEnhLiveCardTableKey;
 static NSHashTable<UITableView *> *gDYEnhStretchedTables;
 static char kDYEnhOverlayBottomKey;
@@ -65,15 +66,46 @@ static BOOL DYEnhMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
     double width = video.width.doubleValue, height = video.height.doubleValue;
     return width <= 0 || height <= 0 || (height / width) >= kDYEnhMinFullscreenAspect;
 }
+static NSNumber *DYEnhOriginalHeight(UITableView *table) {
+    return objc_getAssociatedObject(table, &kDYEnhOriginalHeightKey);
+}
+static NSNumber *DYEnhNativeRowHeight(UITableView *table) {
+    return objc_getAssociatedObject(table, &kDYEnhRowHeightKey);
+}
+static UITableView *DYEnhTableForView(UIView *view) {
+    Class cls = NSClassFromString(@"AWEFeedDataSafeTableView");
+    if (!cls) return nil;
+    UIView *ancestor = view.superview;
+    for (NSUInteger i = 0; ancestor && i < 12; i++, ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:cls]) return (UITableView *)ancestor;
+    }
+    return nil;
+}
+// 非铺满视频（横屏、图文、低比例）的可见高度：不跟随被撑满的表与行一起放大，
+// 否则视频会下探、把按原高定位的「全屏观看」等原生控件压进画面。
+static CGFloat DYEnhNonCoverHeight(UIView *view, CGFloat parentHeight) {
+    CGFloat height = parentHeight;
+    UITableView *table = DYEnhTableForView(view);
+    NSNumber *original = DYEnhOriginalHeight(table);
+    if (original && isfinite(original.doubleValue) && original.doubleValue > 0.0
+        && height > original.doubleValue + kDYEnhGeometryTolerance) {
+        height = original.doubleValue;
+    }
+    NSNumber *row = DYEnhNativeRowHeight(table);
+    if (row && isfinite(row.doubleValue) && row.doubleValue > 0.0
+        && row.doubleValue < height - kDYEnhGeometryTolerance) {
+        height = row.doubleValue;
+    }
+    return height;
+}
 static CGRect DYEnhVideoTargetFrame(UIView *view) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
     UIWindow *window = view.window;
     if (window && window.windowLevel != UIWindowLevelNormal) return CGRectNull;
 
     AWEDPlayerViewController_Merge *merge = (AWEDPlayerViewController_Merge *)view.nextResponder;
+    BOOL isMerge = [merge isKindOfClass:DYEnhMergeClass()];
     BOOL canCover = DYEnhMergeCanCoverScreen(merge);
-    // 横屏、图文和低比例视频保留原生详情布局，避免全屏容器把“全屏观看”按钮压进画面。
-    if ([merge isKindOfClass:DYEnhMergeClass()] && !canCover) return CGRectNull;
 
     UIView *parent = view.superview;
     CGFloat width = CGRectGetWidth(parent.bounds), height = CGRectGetHeight(parent.bounds);
@@ -81,65 +113,24 @@ static CGRect DYEnhVideoTargetFrame(UIView *view) {
     if (canCover) {
         CGFloat full = DYEnhFullCellHeight(view);
         if (full > height) height = full;
+    } else if (isMerge) {
+        height = DYEnhNonCoverHeight(view, height);
     }
     return CGRectMake(0, 0, width, height);
 }
 
 #pragma mark - 视频表撑高与 HUD 限高
 
-static NSNumber *DYEnhOriginalHeight(UITableView *table) {
-    return objc_getAssociatedObject(table, &kDYEnhOriginalHeightKey);
-}
-
-static AWEDPlayerViewController_Merge *DYEnhMergeInViewHierarchy(UIView *view, NSUInteger depth) {
-    if (!view || depth == 0) return nil;
-    Class mergeClass = DYEnhMergeClass();
-    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:mergeClass]) return (AWEDPlayerViewController_Merge *)responder;
-    }
-    for (UIView *subview in view.subviews) {
-        AWEDPlayerViewController_Merge *merge = DYEnhMergeInViewHierarchy(subview, depth - 1);
-        if (merge) return merge;
-    }
-    return nil;
-}
-
-static BOOL DYEnhTableShowsNonCoverMerge(UITableView *table) {
-    if (!table) return NO;
-    NSMutableArray<UIView *> *roots = [NSMutableArray arrayWithObject:table];
-    [roots addObjectsFromArray:table.visibleCells];
-    for (UIView *root in roots) {
-        AWEDPlayerViewController_Merge *merge = DYEnhMergeInViewHierarchy(root, 5);
-        if (merge && !DYEnhMergeCanCoverScreen(merge)) return YES;
-    }
-    return NO;
-}
-
-static CGRect DYEnhRestoreTableHeightIfNeeded(UITableView *table, CGRect frame) {
-    NSNumber *original = DYEnhOriginalHeight(table);
-    if (!original) return CGRectNull;
-    objc_setAssociatedObject(table, &kDYEnhOriginalHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [gDYEnhStretchedTables removeObject:table];
-    CGFloat height = original.doubleValue;
-    if (isfinite(height) && height > 0 && fabs(CGRectGetHeight(frame) - height) > kDYEnhGeometryTolerance) {
-        frame.size.height = height;
-        return frame;
-    }
-    return CGRectNull;
-}
-
 static CGRect DYEnhTableAdjustFrame(UITableView *table, CGRect frame) {
     if (!DYEnhanceVideoFullscreenOn()) {
         objc_setAssociatedObject(table, &kDYEnhOriginalHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return CGRectNull;
     }
-    if (DYEnhTableShowsNonCoverMerge(table)) {
-        return DYEnhRestoreTableHeightIfNeeded(table, frame);
-    }
     CGFloat target = CGRectGetHeight(table.superview ? table.superview.bounds : table.bounds);
     CGFloat current = CGRectGetHeight(frame);
+    // 只在接近满高时接管，避免把布局早期的半成品高度记成表原高。
     if (!isfinite(target) || !isfinite(current) || target <= 0
-        || current >= target - kDYEnhGeometryTolerance || current < target * 0.5) return CGRectNull;
+        || current >= target - kDYEnhGeometryTolerance || current < target * 0.75) return CGRectNull;
     if (!DYEnhOriginalHeight(table)) {
         objc_setAssociatedObject(table, &kDYEnhOriginalHeightKey, @(current), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (gDYEnhStretchedTables) [gDYEnhStretchedTables addObject:table];
@@ -166,22 +157,28 @@ static BOOL DYEnhPrepareTableForController(UIViewController *controller, UITable
     table.frame = adjusted;
     return YES;
 }
-static UITableView *DYEnhTableForView(UIView *view) {
-    Class cls = NSClassFromString(@"AWEFeedDataSafeTableView");
-    if (!cls) return nil;
-    UIView *ancestor = view.superview;
-    for (NSUInteger i = 0; ancestor && i < 8; i++, ancestor = ancestor.superview) {
-        if ([ancestor isKindOfClass:cls]) return (UITableView *)ancestor;
-    }
-    return nil;
+// 记录的「表原高」必须是一屏级高度，否则视作无效，避免把 HUD 钉到错误高度后整页元素消失。
+static BOOL DYEnhPinnedHeightSane(CGFloat pinned, UIView *view) {
+    if (!isfinite(pinned) || pinned <= 0.0) return NO;
+    CGFloat windowHeight = CGRectGetHeight(view.window ? view.window.bounds : view.bounds);
+    return windowHeight <= 0.0 || pinned >= windowHeight * 0.6;
+}
+// 详情页原生的整页行高（横屏、图文等行会小于表原高），用作非铺满视频的可见高度上限。
+static void DYEnhRecordNativeRowHeight(UITableView *table, double height) {
+    if (!table || !isfinite(height) || height <= 0.0) return;
+    CGFloat target = CGRectGetHeight(table.bounds);
+    if (target > 0.0 && height > target + kDYEnhGeometryTolerance) return;
+    NSNumber *previous = DYEnhNativeRowHeight(table);
+    if (previous && fabs(previous.doubleValue - height) <= kDYEnhGeometryTolerance) return;
+    objc_setAssociatedObject(table, &kDYEnhRowHeightKey, @(height), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static CGRect DYEnhHUDAdjustFrame(UIView *view, CGRect frame) {
     if (!DYEnhanceVideoFullscreenOn()) return CGRectNull;
     UITableView *table = DYEnhTableForView(view);
-    if (DYEnhTableShowsNonCoverMerge(table)) return CGRectNull;
     NSNumber *original = DYEnhOriginalHeight(table);
     if (!table || !original) return CGRectNull;
     CGFloat pinned = original.doubleValue;
+    if (!DYEnhPinnedHeightSane(pinned, view)) return CGRectNull;
     if (CGRectGetHeight(frame) <= pinned + kDYEnhGeometryTolerance) return CGRectNull;
     frame.size.height = pinned;
     return frame;
@@ -559,7 +556,7 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     UIView *view = self.viewIfLoaded;
     if (!view || !DYEnhanceVideoFullscreenOn()) return;
     CGFloat original = DYEnhOriginalHeight((UITableView *)DYEnhTableForView(view)).doubleValue;
-    if (original <= 0) return;
+    if (!DYEnhPinnedHeightSane(original, view)) return;
     CGRect frame = view.frame;
     if (fabs(CGRectGetMinY(frame)) <= kDYEnhGeometryTolerance
         && CGRectGetHeight(frame) <= original + kDYEnhGeometryTolerance) return;
@@ -584,6 +581,7 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     UITableView *table = self.tableView;
     DYEnhPrepareTableForController(self, table);
     double nativeHeight = %orig, target = CGRectGetHeight(table.bounds);
+    DYEnhRecordNativeRowHeight(table, nativeHeight);
     NSNumber *original = DYEnhOriginalHeight(table);
     if (!original || !isfinite(nativeHeight) || !isfinite(target) || nativeHeight <= 0
         || target <= original.doubleValue + kDYEnhGeometryTolerance) return nativeHeight;
@@ -593,13 +591,17 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
 }
 - (double)cellHeightAtIndex:(long long)index {
     if (!DYEnhanceVideoFullscreenOn()) return %orig;
-    DYEnhPrepareTableForController(self, self.tableView);
-    return %orig;
+    UITableView *table = self.tableView;
+    DYEnhPrepareTableForController(self, table);
+    double nativeHeight = %orig;
+    DYEnhRecordNativeRowHeight(table, nativeHeight);
+    return nativeHeight;
 }
 - (double)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (!DYEnhanceVideoFullscreenOn()) return %orig;
     DYEnhPrepareTableForController(self, table);
     double nativeHeight = %orig, target = CGRectGetHeight(table.bounds);
+    DYEnhRecordNativeRowHeight(table, nativeHeight);
     NSNumber *original = DYEnhOriginalHeight(table);
     if (!original || !isfinite(nativeHeight) || !isfinite(target) || nativeHeight <= 0
         || target <= original.doubleValue + kDYEnhGeometryTolerance) return nativeHeight;
