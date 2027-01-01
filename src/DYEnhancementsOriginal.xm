@@ -1242,37 +1242,43 @@ static BOOL DYOrigIsOriginalPanelTitle(id title) {
 }
 
 static NSArray *DYOrigGroupsRemovingDuplicateOriginals(NSArray *groups, BOOL isModern) {
-    if (![groups isKindOfClass:NSArray.class] || groups.count == 0) return @[];
-    NSMutableArray *result = [NSMutableArray arrayWithCapacity:groups.count];
-    for (id group in groups) {
-        if (!DYOrigIsMarkedGroup(group)) {
-            id arr = DYOrigProp(group, @"groupArr");
-            if ([arr isKindOfClass:NSArray.class]) {
-                NSMutableArray *filtered = [NSMutableArray array];
-                BOOL removed = NO;
-                for (id item in (NSArray *)arr) {
-                    if (DYOrigIsOriginalPanelTitle(DYOrigProp(item, @"describeString"))) {
-                        removed = YES;
-                        continue;
+    if (![groups isKindOfClass:NSArray.class] || groups.count == 0) return groups ?: @[];
+    @try {
+        NSMutableArray *result = [NSMutableArray arrayWithCapacity:groups.count];
+        for (id group in groups) {
+            if (!DYOrigIsMarkedGroup(group)) {
+                id arr = DYOrigProp(group, @"groupArr");
+                if ([arr isKindOfClass:NSArray.class]) {
+                    NSMutableArray *filtered = [NSMutableArray array];
+                    BOOL removed = NO;
+                    for (id item in (NSArray *)arr) {
+                        if (DYOrigIsOriginalPanelTitle(DYOrigProp(item, @"describeString"))) {
+                            removed = YES;
+                            continue;
+                        }
+                        if (item) [filtered addObject:item];
                     }
-                    [filtered addObject:item];
-                }
-                if (removed) {
-                    if (filtered.count == 0) continue;
-                    id copyGroup = [[[group class] alloc] init];
-                    if (copyGroup) {
-                        DYOrigSetKVC(copyGroup, @"groupType", DYOrigKVC(group, @"groupType") ?: @(0));
-                        DYOrigSetKVC(copyGroup, @"isModern", DYOrigKVC(group, @"isModern") ?: @(isModern));
-                        DYOrigSetKVC(copyGroup, @"groupArr", [filtered copy]);
-                        [result addObject:copyGroup];
-                        continue;
+                    if (removed) {
+                        if (filtered.count == 0) continue;
+                        id copyGroup = nil;
+                        @try { copyGroup = [[[group class] alloc] init]; } @catch (NSException *e) { copyGroup = nil; }
+                        if (copyGroup) {
+                            DYOrigSetKVC(copyGroup, @"groupType", DYOrigKVC(group, @"groupType") ?: @(0));
+                            DYOrigSetKVC(copyGroup, @"isModern", DYOrigKVC(group, @"isModern") ?: @(isModern));
+                            DYOrigSetKVC(copyGroup, @"groupArr", [filtered copy]);
+                            [result addObject:copyGroup];
+                            continue;
+                        }
                     }
                 }
             }
+            if (group) [result addObject:group];
         }
-        [result addObject:group];
+        return [result copy];
+    } @catch (NSException *exception) {
+        (void)exception;
+        return groups;
     }
-    return [result copy];
 }
 
 static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSString *iconName, NSInteger actionType, BOOL isParse) {
