@@ -1805,7 +1805,10 @@ static double DYOrig4KDurationSeconds(id player, id engine, id videoModel) {
     double d = player ? DYOrigDoubleCall(player, @"duration") : 0;
     if (d <= 0.5 && player) d = DYOrigDoubleCall(player, @"videoDuration");
     if (d <= 0.5 && engine) d = DYOrigDoubleCall(engine, @"duration");
-    if (d <= 0.5 && videoModel) d = [[DYOrigNumberValue(videoModel, @"duration")] doubleValue];
+    if (d <= 0.5 && videoModel) {
+        NSNumber *durNum = DYOrigNumberValue(videoModel, @"duration");
+        if (durNum) d = durNum.doubleValue;
+    }
     if (d > 3600.0) d /= 1000.0;
     if (d <= 0.5 || !isfinite(d) || d > 86400.0) return 0;
     return d;
@@ -2069,7 +2072,7 @@ static void DYOrig4KBeginDownloadAttempt(DYOrigSwitchContext *ctx) {
     NSUInteger token = ctx.watchToken;
 
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Dycs4KCache"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *uid = [[NSUUID UUID] UUIDString];
     NSString *fileName = [NSString stringWithFormat:@"orig_%@.mp4", [uid substringToIndex:MIN(8, uid.length)]];
     NSString *filePath = [dir stringByAppendingPathComponent:fileName];
