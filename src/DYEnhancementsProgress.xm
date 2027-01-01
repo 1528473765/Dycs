@@ -493,8 +493,8 @@ static DYEnhTimeView *DYEnhTimeViewForOwner(id owner) {
 // 按「当前实际窗口矩形」增量多抬一点让开，标签仍固定在进度条右端，不再横向漂移。
 static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner) {
     NSNumber *stored = stack ? objc_getAssociatedObject(stack, &kDYEnhStackLiftValueKey) : nil;
-    CGFloat current = stored ? stored.doubleValue : DYEnhTimeLiftHeight;
-    if (current < DYEnhTimeLiftHeight) current = DYEnhTimeLiftHeight;
+    CGFloat current = stored ? stored.doubleValue : 0;
+    if (current < 0) current = 0;
     if (!stack || !stack.superview || !stack.window || !gDYEnhRightStacks) return DYEnhTimeLiftHeight;
     if (!DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle())) return DYEnhTimeLiftHeight;
     DYEnhTimeView *view = DYEnhTimeViewForOwner(owner);
@@ -505,12 +505,13 @@ static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner) {
     CGRect labelWindow = [view convertRect:label toView:nil];
     if (CGRectIsEmpty(labelWindow)) return DYEnhTimeLiftHeight;
     CGRect stackWindow = [stack convertRect:stack.bounds toView:nil];
-    if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) return current;
+    if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0)
+        return MAX(current, DYEnhTimeLiftHeight);
     if (CGRectGetMaxX(labelWindow) <= CGRectGetMinX(stackWindow) + 4.0) return DYEnhTimeLiftHeight;
     if (CGRectGetMinX(labelWindow) >= CGRectGetMaxX(stackWindow) - 4.0) return DYEnhTimeLiftHeight;
     CGFloat needed = CGRectGetMaxY(stackWindow) + 2.0 - CGRectGetMinY(labelWindow);
-    if (needed <= 0.0) return current;
-    return MIN(current + needed, DYEnhTimeOverlapLiftMax);
+    if (needed <= 0.0) return MAX(current, DYEnhTimeLiftHeight);
+    return MIN(MAX(current + needed, DYEnhTimeLiftHeight), DYEnhTimeOverlapLiftMax);
 }
 static void DYEnhTimeSync(UIView *container) {
     DYEnhTimeView *view = DYEnhTimeViewOf(container);
