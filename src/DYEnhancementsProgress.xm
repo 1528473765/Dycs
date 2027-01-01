@@ -193,9 +193,12 @@ static BOOL DYEnhPadSync(UIView *slider, CGFloat inset, BOOL wakeup) {
 #pragma mark - 上方时长让位
 
 static const CGFloat DYEnhTimeLiftHeight = 12;
+static const CGFloat DYEnhTimeOverlapLiftMax = 160;
 static char kDYEnhStackLiftedKey;
+static char kDYEnhStackLiftValueKey;
 static NSHashTable<UIView *> *gDYEnhStackViews;
 static NSHashTable<UIView *> *gDYEnhRightStacks;
+static BOOL gDYEnhOverlapRefreshPending;
 
 static BOOL DYEnhViewTreeContainsClass(UIView *view, Class cls, NSUInteger depth) {
     if (!view || !cls) return NO;
@@ -260,6 +263,7 @@ static void DYEnhApplyStackLift(UIView *stack) {
         if (owned) {
             DYEnhanceSetTransform(stack, CGAffineTransformIdentity);
             objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(stack, &kDYEnhStackLiftValueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
@@ -274,6 +278,47 @@ static void DYEnhApplyStackLift(UIView *stack) {
     CGFloat lift = right ? DYEnhTimeOverlapLift(stack, DYEnhInteractionOwner(stack)) : DYEnhTimeLiftHeight;
     DYEnhanceSetTransform(stack, CGAffineTransformMakeTranslation(0, -lift));
     objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(stack, &kDYEnhStackLiftValueKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// 进度条被外部插件（如「抖音优化」的进度条位移/玻璃底栏联动）顶高后，布局早已结束，右列不会自动重新排版。
+// 这里统一按「当前窗口坐标」重算右列应抬多少，并在进度容器布局/移动后延迟补算几次，直到不再重叠。
+static void DYEnhanceProgressReapplyStackLifts(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressReapplyStackLifts(); });
+        return;
+    }
+    if (!gDYEnhStackViews || DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle()) == NO) return;
+    for (UIView *stack in gDYEnhStackViews.allObjects) {
+        id owner = DYEnhInteractionOwner(stack);
+        if (!owner) continue;
+        BOOL right = DYEnhIsRightStack(stack);
+        if (!right && !DYEnhIsInfoStack(stack)) continue;
+        CGFloat lift = right ? DYEnhTimeOverlapLift(stack, owner) : DYEnhTimeLiftHeight;
+        NSNumber *stored = objc_getAssociatedObject(stack, &kDYEnhStackLiftValueKey);
+        if (stored && fabs(stored.doubleValue - lift) < 0.5) continue;
+        DYEnhanceSetTransform(stack, CGAffineTransformMakeTranslation(0, -lift));
+        objc_setAssociatedObject(stack, &kDYEnhStackLiftValueKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void DYEnhanceProgressScheduleOverlapRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressScheduleOverlapRefresh(); });
+        return;
+    }
+    if (gDYEnhOverlapRefreshPending) return;
+    gDYEnhOverlapRefreshPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gDYEnhOverlapRefreshPending = NO;
+        DYEnhanceProgressReapplyStackLifts();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DYEnhanceProgressReapplyStackLifts();
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DYEnhanceProgressReapplyStackLifts();
+        });
+    });
 }
 
 static void DYEnhanceProgressStackLiftRefresh(void) {
@@ -445,8 +490,11 @@ static DYEnhTimeView *DYEnhTimeViewForOwner(id owner) {
     return nil;
 }
 // 右列栈与上方时长标签的实际重叠量：正常情况正好等于基础抬升量；进度条被别的插件整体顶高时，
-// 按重叠量把右列多抬一点让开，标签仍固定在进度条右端，不再横向漂移。
+// 按「当前实际窗口矩形」增量多抬一点让开，标签仍固定在进度条右端，不再横向漂移。
 static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner) {
+    NSNumber *stored = stack ? objc_getAssociatedObject(stack, &kDYEnhStackLiftValueKey) : nil;
+    CGFloat current = stored ? stored.doubleValue : DYEnhTimeLiftHeight;
+    if (current < DYEnhTimeLiftHeight) current = DYEnhTimeLiftHeight;
     if (!stack || !stack.superview || !stack.window || !gDYEnhRightStacks) return DYEnhTimeLiftHeight;
     if (!DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle())) return DYEnhTimeLiftHeight;
     DYEnhTimeView *view = DYEnhTimeViewForOwner(owner);
@@ -456,17 +504,13 @@ static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner) {
     if (CGRectIsEmpty(label)) return DYEnhTimeLiftHeight;
     CGRect labelWindow = [view convertRect:label toView:nil];
     if (CGRectIsEmpty(labelWindow)) return DYEnhTimeLiftHeight;
-    CGRect bounds = stack.bounds;
-    CGPoint center = stack.center;
-    CGRect plain = CGRectMake(center.x - bounds.size.width * 0.5, center.y - bounds.size.height * 0.5,
-                              bounds.size.width, bounds.size.height);
-    CGRect stackWindow = [stack.superview convertRect:plain toView:nil];
-    if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) return DYEnhTimeLiftHeight;
+    CGRect stackWindow = [stack convertRect:stack.bounds toView:nil];
+    if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) return current;
     if (CGRectGetMaxX(labelWindow) <= CGRectGetMinX(stackWindow) + 4.0) return DYEnhTimeLiftHeight;
     if (CGRectGetMinX(labelWindow) >= CGRectGetMaxX(stackWindow) - 4.0) return DYEnhTimeLiftHeight;
     CGFloat needed = CGRectGetMaxY(stackWindow) + 2.0 - CGRectGetMinY(labelWindow);
-    if (needed <= DYEnhTimeLiftHeight) return DYEnhTimeLiftHeight;
-    return MIN(needed, 40.0);
+    if (needed <= 0.0) return current;
+    return MIN(current + needed, DYEnhTimeOverlapLiftMax);
 }
 static void DYEnhTimeSync(UIView *container) {
     DYEnhTimeView *view = DYEnhTimeViewOf(container);
@@ -547,6 +591,7 @@ void DYEnhanceProgressTimeRefresh(void) {
 - (void)setFrame:(CGRect)frame {
     %orig;
     [DYEnhTimeViewOf(self.superview) layoutLabels];
+    DYEnhanceProgressScheduleOverlapRefresh();
 }
 - (void)setAlpha:(CGFloat)alpha {
     %orig;
@@ -612,6 +657,19 @@ void DYEnhanceProgressTimeRefresh(void) {
     DYEnhancePlaybackOverlayLayoutProgress(self);
     DYEnhanceProgressUnderlineLayoutPureContainer(self);
     DYEnhanceProgressTimeLayoutContainer(self);
+    DYEnhanceProgressScheduleOverlapRefresh();
+}
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    DYEnhanceProgressScheduleOverlapRefresh();
+}
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    DYEnhanceProgressScheduleOverlapRefresh();
+}
+- (void)setTransform:(CGAffineTransform)transform {
+    %orig;
+    DYEnhanceProgressScheduleOverlapRefresh();
 }
 %end
 %end
