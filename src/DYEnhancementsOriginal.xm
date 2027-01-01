@@ -149,14 +149,6 @@ static NSInteger DYOrigIntegerFromKeys(id obj, NSArray<NSString *> *keys) {
     return 0;
 }
 
-static double DYOrigDoubleFromKeys(id obj, NSArray<NSString *> *keys) {
-    for (NSString *k in keys) {
-        NSNumber *n = DYOrigNumberValue(obj, k);
-        if (n) return n.doubleValue;
-    }
-    return 0;
-}
-
 static NSString *DYOrigAwemeID(id aweme) {
     NSString *s = DY778Identifier(DYOrigCallObject(aweme, @"itemID"));
     if (!s.length) s = DY778Identifier(DYOrigCallObject(aweme, @"awemeId"));
@@ -691,87 +683,311 @@ static BOOL DYOrigLooksLikeImageURL(NSString *u);
 static BOOL DYOrigIsWebpageURL(NSString *u);
 static id DYOrigResolveJSONContainer(id raw);
 
-static BOOL DYOrigIsUsableNativeVideoURL(NSString *url) {
-    if (![url isKindOfClass:NSString.class] || url.length < 12) return NO;
-    NSString *lower = [url lowercaseString];
-    if (![lower hasPrefix:@"http://"] && ![lower hasPrefix:@"https://"]) return NO;
-    // 抖音优化 0x118cc68 黑名单 + DASH
-    NSArray<NSString *> *black = @[@"m3u8", @"mpd", @"mp3", @"m4a", @"aac", @"jpg", @"jpeg", @"png", @"webp", @"image"];
-    for (NSString *b in black) {
-        if ([lower containsString:b]) return NO;
+// 抖音优化原生原画候选：0x2fc86c 提取 + 0x501b5c 最佳 4K 组筛选与同文件镜像合并 + 0x5027c4/0x5032a4 校验
+static NSArray<NSString *> *DYSJJURLFieldKeys(void);
+
+static id DYOrigResolveJSONContainer(id raw) {
+    id resolved = raw;
+    for (int round = 0; round < 2; round++) {
+        if ([resolved isKindOfClass:NSData.class]) {
+            resolved = [NSJSONSerialization JSONObjectWithData:(NSData *)resolved options:0 error:nil];
+        } else if ([resolved isKindOfClass:NSString.class]) {
+            NSString *s = [(NSString *)resolved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (![s hasPrefix:@"{"] && ![s hasPrefix:@"["]) return nil;
+            NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+            resolved = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        } else {
+            break;
+        }
     }
-    if ([lower containsString:@"mime_type=video_dash"] || [lower containsString:@"mime_type=application"]) return NO;
-    if (DYOrigLooksLikeImageURL(lower)) return NO;
-    if (DYOrigIsWebpageURL(lower)) return NO;
+    return resolved;
+}
+
+static NSString *DYSJJCleanVideoURL(id raw) {
+    NSString *s = nil;
+    if ([raw isKindOfClass:NSString.class]) s = [(NSString *)raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    else if ([raw isKindOfClass:NSURL.class]) s = [[(NSURL *)raw absoluteString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (s.length < 16) return nil;
+    if ([s.lowercaseString hasPrefix:@"http://"]) s = [@"https://" stringByAppendingString:[s substringFromIndex:7]];
+    if (![s.lowercaseString hasPrefix:@"https://"]) return nil;
+    if (DYOrigLooksLikeImageURL(s) || DYOrigIsWebpageURL(s)) return nil;
+    NSURL *url = [NSURL URLWithString:s];
+    if (!url || url.host.length == 0 || url.user.length > 0 || url.password.length > 0) return nil;
+    if (url.port && url.port.integerValue != 443) return nil;
+    NSString *ext = url.pathExtension.lowercaseString ?: @"";
+    for (NSString *eb in @[@"m3u8", @"m3u", @"mpd", @"mp3", @"m4a", @"aac"]) {
+        if ([ext isEqualToString:eb]) return nil;
+    }
+    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    for (NSURLQueryItem *it in comp.queryItems) {
+        NSString *nl = it.name.lowercaseString ?: @"";
+        if ([nl isEqualToString:@"sjj_pro_signed"] || [nl isEqualToString:@"sjj_pro_direct"]) return nil;
+        if ([nl isEqualToString:@"mime_type"] && it.value.length > 0 && ![it.value.lowercaseString isEqualToString:@"video_mp4"]) return nil;
+    }
+    return s;
+}
+
+static BOOL DYSJJIsDirectPlayableURL(NSString *s, BOOL strictCDN, NSArray<NSString *> *workIDs) {
+    (void)workIDs;
+    NSString *clean = DYSJJCleanVideoURL(s);
+    if (!clean.length) return NO;
+    NSURL *url = [NSURL URLWithString:clean];
+    NSString *ext = url.pathExtension.lowercaseString ?: @"";
+    NSString *host = url.host.lowercaseString ?: @"";
+    if (strictCDN) {
+        BOOL extOK = ([ext isEqualToString:@"mp4"] || [ext isEqualToString:@"mov"] || [ext isEqualToString:@"m4v"]);
+        BOOL vodHost = ([host hasSuffix:@".douyinvod.com"] && ext.length == 0);
+        if (!extOK && !vodHost) return NO;
+    }
     return YES;
 }
 
-static void DYOrigAppendStringURL(NSString *raw, NSMutableArray<NSString *> *out) {
-    if (![raw isKindOfClass:NSString.class]) return;
-    NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if ([t.lowercaseString hasPrefix:@"http://"]) t = [@"https://" stringByAppendingString:[t substringFromIndex:7]];
-    if (!DYOrigIsUsableNativeVideoURL(t)) return;
-    if (![out containsObject:t]) [out addObject:t];
-}
-
-// 抖音优化 URL 列表字段（0x118cc38）
-static NSArray<NSString *> *DYOrigURLListKeys(void) {
-    return @[@"originURLList", @"URLList", @"urlList", @"url_list", @"playURLList", @"url", @"URL", @"src"];
-}
-
-// 抖音优化 playAddr 容器字段（0x118cc98）
-static NSArray<NSString *> *DYOrigURLContainerKeys(void) {
-    return @[@"playAddr", @"play_addr", @"playURL", @"play_url", @"h264URL"];
-}
-
-static void DYOrigCollectURLsFromValue(id value, NSMutableArray<NSString *> *out, NSUInteger depth) {
-    if (!value || value == NSNull.null || depth > 5) return;
-    if ([value isKindOfClass:NSString.class]) {
-        DYOrigAppendStringURL((NSString *)value, out);
-        return;
+static NSString *DYSJJStreamKey(NSString *s) {
+    NSURL *url = [NSURL URLWithString:s ?: @""];
+    if (!url) return s ?: @"";
+    NSString *path = url.path ?: @"";
+    NSString *filePart = path;
+    NSRange r = [path rangeOfString:@"/video/"];
+    if (r.location != NSNotFound) {
+        filePart = [path substringFromIndex:NSMaxRange(r)];
+    } else if (path.lastPathComponent.length > 0) {
+        filePart = path.lastPathComponent;
     }
-    if ([value isKindOfClass:NSURL.class]) {
-        DYOrigAppendStringURL([(NSURL *)value absoluteString], out);
+    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSMutableArray<NSString *> *pairs = [NSMutableArray array];
+    NSSet *skip = [NSSet setWithArray:@[@"x-signature", @"x-expires", @"x-signature-v2", @"expire", @"sign", @"signature", @"__vid"]];
+    for (NSURLQueryItem *it in comp.queryItems) {
+        NSString *nl = it.name.lowercaseString ?: @"";
+        if ([skip containsObject:nl]) continue;
+        if ([nl isEqualToString:@"mime_type"] && [it.value.lowercaseString isEqualToString:@"video_mp4"]) continue;
+        [pairs addObject:[NSString stringWithFormat:@"%@=%@", it.name ?: @"", it.value ?: @""]];
+    }
+    [pairs sortUsingSelector:@selector(compare:)];
+    return [NSString stringWithFormat:@"%@|%@", filePart ?: @"", [pairs componentsJoinedByString:@"&"]];
+}
+
+// 标量统一走 KVC（valueForKey: 自动装箱 NSNumber），杜绝把 double 返回值当 id 指针读取
+static double DYSJJDoubleForKeys(id obj, NSArray<NSString *> *keys, BOOL *outFound) {
+    for (NSString *k in keys) {
+        id v = nil;
+        if ([obj isKindOfClass:NSDictionary.class]) v = [(NSDictionary *)obj objectForKey:k];
+        else v = DYOrigKVC(obj, k);
+        double d = 0;
+        BOOL ok = NO;
+        if ([v isKindOfClass:NSNumber.class]) { d = [(NSNumber *)v doubleValue]; ok = (d > 0 && isfinite(d)); }
+        else if ([v isKindOfClass:NSString.class]) { d = [(NSString *)v doubleValue]; ok = (d > 0 && isfinite(d)); }
+        if (ok) { if (outFound) *outFound = YES; return d; }
+    }
+    if (outFound) *outFound = NO;
+    return 0;
+}
+
+static double DYSJJRealPixelsForObject(id obj) {
+    if (!obj || obj == NSNull.null) return 0;
+    BOOL wOK = NO, hOK = NO;
+    double w = DYSJJDoubleForKeys(obj, @[@"imageWidth", @"width", @"videoWidth", @"video_width"], &wOK);
+    double h = DYSJJDoubleForKeys(obj, @[@"imageHeight", @"height", @"videoHeight", @"video_height"], &hOK);
+    return (wOK && hOK && w > 1 && h > 1) ? (w * h) : 0;
+}
+
+static NSDictionary *DYSJJExtraDictForItem(id item) {
+    for (NSString *ek in @[@"videoExtraDic", @"videoExtraDicInfo", @"videoExtra", @"video_extra"]) {
+        id v = DYOrigKVC(item, ek);
+        if (!v || v == NSNull.null) continue;
+        id res = DYOrigResolveJSONContainer(v);
+        if ([res isKindOfClass:NSDictionary.class]) return (NSDictionary *)res;
+    }
+    return nil;
+}
+
+static NSArray<NSString *> *DYSJJURLFieldKeys(void) {
+    static NSArray<NSString *> *keys = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        keys = @[@"playAddr", @"play_addr", @"playURL", @"play_url", @"h264URL",
+                 @"originURLList", @"URLList", @"urlList", @"url_list", @"playURLList",
+                 @"url", @"URL", @"src", @"alternative_urls"];
+    });
+    return keys;
+}
+
+static void DYSJJCollectCleanURLs(id value, NSMutableArray<NSString *> *out, NSUInteger depth) {
+    if (!value || value == NSNull.null || depth > 6 || out.count >= 48) return;
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSData.class]) return;
+    NSString *s = DYSJJCleanVideoURL(value);
+    if (s.length) {
+        if (![out containsObject:s]) [out addObject:s];
         return;
     }
     if ([value isKindOfClass:NSArray.class]) {
         for (id item in (NSArray *)value) {
-            DYOrigCollectURLsFromValue(item, out, depth + 1);
+            DYSJJCollectCleanURLs(item, out, depth + 1);
+            if (out.count >= 48) break;
         }
         return;
     }
-    if ([value isKindOfClass:NSDictionary.class]) {
-        NSDictionary *d = (NSDictionary *)value;
-        for (NSString *k in DYOrigURLListKeys()) {
-            id v = d[k];
-            if (v) DYOrigCollectURLsFromValue(v, out, depth + 1);
-        }
-        for (NSString *k in DYOrigURLContainerKeys()) {
-            id v = d[k];
-            if (v) DYOrigCollectURLsFromValue(v, out, depth + 1);
-        }
-        id alt = d[@"alternative_urls"];
-        if (alt) DYOrigCollectURLsFromValue(alt, out, depth + 1);
+    for (NSString *k in DYSJJURLFieldKeys()) {
+        id v = nil;
+        if ([value isKindOfClass:NSDictionary.class]) v = [(NSDictionary *)value objectForKey:k];
+        else v = DYOrigKVC(value, k);
+        if (v && v != value) DYSJJCollectCleanURLs(v, out, depth + 1);
+    }
+}
+
+static BOOL DYSJJItemHasVideoFields(id obj) {
+    if (!obj || obj == NSNull.null || [obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class] || [obj isKindOfClass:NSData.class]) return NO;
+    for (NSString *k in @[@"playAddr", @"play_addr", @"playURL", @"originURLList", @"urlList", @"playURLList", @"url", @"bit_rate", @"video_list"]) {
+        id v = [obj isKindOfClass:NSDictionary.class] ? [(NSDictionary *)obj objectForKey:k] : DYOrigKVC(obj, k);
+        if (v && v != NSNull.null) return YES;
+    }
+    return NO;
+}
+
+static void DYSJJCollectPoolExtra(id rawExtra, NSMutableArray *pool, NSUInteger depth) {
+    if (!rawExtra || rawExtra == NSNull.null || depth > 3 || pool.count >= 256) return;
+    id resolved = DYOrigResolveJSONContainer(rawExtra);
+    if (!resolved || resolved == NSNull.null) resolved = rawExtra;
+    if ([resolved isKindOfClass:NSArray.class]) {
+        for (id sub in (NSArray *)resolved) DYSJJCollectPoolExtra(sub, pool, depth + 1);
         return;
     }
-    // 模型对象（AWEURLModel / AWEVideoBitrateModel 等）
-    for (NSString *k in DYOrigURLListKeys()) {
-        id v = DYOrigProp(value, k);
-        if (v && v != value) DYOrigCollectURLsFromValue(v, out, depth + 1);
+    if ([resolved isKindOfClass:NSDictionary.class]) {
+        NSDictionary *d = (NSDictionary *)resolved;
+        if (DYSJJItemHasVideoFields(d)) [pool addObject:d];
+        for (NSString *k in @[@"bit_rate", @"bitrateModels", @"bitrateModels_origin", @"manualBitrateModels", @"video_list", @"videoList", @"play_addr", @"playAddr", @"h265", @"h264"]) {
+            id v = d[k];
+            if (v && v != NSNull.null) DYSJJCollectPoolExtra(v, pool, depth + 1);
+        }
     }
-    for (NSString *k in DYOrigURLContainerKeys()) {
-        id v = DYOrigProp(value, k);
-        if (v && v != value) DYOrigCollectURLsFromValue(v, out, depth + 1);
-    }
-    id alt = DYOrigProp(value, @"alternative_urls");
-    if (alt && alt != value) DYOrigCollectURLsFromValue(alt, out, depth + 1);
 }
 
-static double DYOrigBitrateScore(id bs) {
-    return DYOrigDoubleFromKeys(bs, @[@"bitrate", @"bit_rate", @"videoBitrate", @"realBitrate"]);
+static NSArray<id> *DYSJJBuildBitratePool(id videoModel) {
+    NSMutableArray *pool = [NSMutableArray array];
+    for (NSString *field in @[@"bitrateModels_origin", @"bitrateRawData", @"manualBitrateModels", @"bitrateModels", @"bitRateList", @"bit_rate"]) {
+        id resolved = DYOrigResolveJSONContainer(DYOrigKVC(videoModel, field));
+        if (!resolved) continue;
+        NSArray *items = [resolved isKindOfClass:NSArray.class] ? (NSArray *)resolved : ([resolved isKindOfClass:NSDictionary.class] ? [(NSDictionary *)resolved allValues] : nil);
+        for (id item in items) {
+            if (!item || item == NSNull.null || [item isKindOfClass:NSNumber.class]) continue;
+            id obj = item;
+            if ([obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSData.class]) {
+                id r2 = DYOrigResolveJSONContainer(obj);
+                if (r2) obj = r2;
+            }
+            if (DYSJJItemHasVideoFields(obj)) [pool addObject:obj];
+            if ([obj isKindOfClass:NSArray.class]) {
+                for (id sub in (NSArray *)obj) {
+                    if (DYSJJItemHasVideoFields(sub)) [pool addObject:sub];
+                }
+            }
+        }
+    }
+    for (NSString *uk in @[@"playURL", @"play_url", @"play_addr", @"h264URL", @"h264DownloadURL", @"playLowBitURL"]) {
+        id v = DYOrigKVC(videoModel, uk);
+        if (v && v != NSNull.null) [pool addObject:@{@"playAddr": v}];
+    }
+    for (NSString *ek in @[@"videoExtraDic", @"videoExtraDicInfo", @"videoExtra", @"video_extra"]) {
+        id ex = DYOrigKVC(videoModel, ek);
+        if (ex && ex != NSNull.null) DYSJJCollectPoolExtra(ex, pool, 0);
+    }
+    return [pool copy];
 }
 
-// 判断两个 URL 是否同一码率流（aweme/v1/play 必须同时比较 video_id 与 ratio）
+static NSDictionary *DYSJJCandidateFromItem(id rawItem) {
+    id item = ([rawItem isKindOfClass:NSString.class] || [rawItem isKindOfClass:NSData.class]) ? DYOrigResolveJSONContainer(rawItem) : rawItem;
+    if (!item || item == NSNull.null) return nil;
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    double contPixels = 0;
+    BOOL gotMainContainer = NO;
+    for (NSString *ck in @[@"playAddr", @"play_addr", @"playURL", @"play_url", @"h264URL"]) {
+        id cont = [item isKindOfClass:NSDictionary.class] ? [(NSDictionary *)item objectForKey:ck] : DYOrigKVC(item, ck);
+        if (cont && cont != NSNull.null) {
+            NSUInteger before = urls.count;
+            DYSJJCollectCleanURLs(cont, urls, 1);
+            if (!gotMainContainer && urls.count > before) {
+                gotMainContainer = YES;
+                contPixels = DYSJJRealPixelsForObject(cont);
+            }
+        }
+    }
+    DYSJJCollectCleanURLs(item, urls, 1);
+    if (urls.count == 0) return nil;
+
+    NSDictionary *extra = DYSJJExtraDictForItem(item);
+    double pixels = MAX(DYSJJRealPixelsForObject(item), contPixels);
+    if (pixels <= 0 && extra) pixels = DYSJJRealPixelsForObject(extra);
+    double fps = DYSJJDoubleForKeys(item, @[@"videoFPS", @"fps", @"FPS", @"video_fps"], NULL);
+    if (fps <= 0 && extra) fps = DYSJJDoubleForKeys(extra, @[@"videoFPS", @"fps", @"FPS", @"video_fps"], NULL);
+    double bitrate = DYSJJDoubleForKeys(item, @[@"bitrate", @"bit_rate", @"videoBitrate", @"realBitrate"], NULL);
+    if (bitrate <= 0 && extra) bitrate = DYSJJDoubleForKeys(extra, @[@"bitrate", @"bit_rate", @"videoBitrate", @"realBitrate"], NULL);
+
+    NSString *gear = nil;
+    for (NSString *gk in @[@"gearName", @"gear_name", @"gear", @"vquality"]) {
+        id gv = [item isKindOfClass:NSDictionary.class] ? [(NSDictionary *)item objectForKey:gk] : DYOrigKVC(item, gk);
+        if ([gv isKindOfClass:NSString.class] && [(NSString *)gv length]) { gear = [(NSString *)gv lowercaseString]; break; }
+        id egv = extra[gk];
+        if ([egv isKindOfClass:NSString.class] && [(NSString *)egv length]) { gear = [(NSString *)egv lowercaseString]; break; }
+    }
+    BOOL gear4K = (gear.length > 0 && ([gear isEqualToString:@"4k"] || [gear containsString:@"2160"]));
+    return @{
+        @"urls": [urls copy], @"primary": urls.firstObject, @"pixels": @(pixels),
+        @"fps": @(fps), @"bitrate": @(bitrate), @"gear4K": @(gear4K)
+    };
+}
+
+static NSArray<NSString *> *DYSJJBuildMirrorBundle(NSDictionary *anchor, NSArray<NSDictionary *> *allCands, NSArray<NSString *> *workIDs) {
+    NSString *anchorURL = anchor[@"primary"];
+    if (anchorURL.length == 0) return @[];
+    NSString *targetKey = DYSJJStreamKey(anchorURL);
+    NSMutableArray<NSString *> *pool = [NSMutableArray arrayWithObject:anchorURL];
+    for (NSString *u in anchor[@"urls"]) {
+        if (![pool containsObject:u]) [pool addObject:u];
+    }
+    for (NSDictionary *c in allCands) {
+        for (NSString *u in c[@"urls"]) {
+            if (![pool containsObject:u] && [DYSJJStreamKey(u) isEqualToString:targetKey]) [pool addObject:u];
+        }
+    }
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *hosts = [NSMutableSet set];
+    for (NSNumber *strictFlag in @[@YES, @NO]) {
+        for (NSString *u in pool) {
+            if (result.count >= 4) break;
+            if (!DYSJJIsDirectPlayableURL(u, strictFlag.boolValue, workIDs)) continue;
+            if (![DYSJJStreamKey(u) isEqualToString:targetKey]) continue;
+            NSString *host = [NSURL URLWithString:u].host.lowercaseString ?: @"";
+            if (host.length == 0 || [hosts containsObject:host]) continue;
+            [hosts addObject:host];
+            [result addObject:u];
+        }
+    }
+    if (result.count == 0) [result addObject:anchorURL];
+    return [result copy];
+}
+
+static NSDictionary *DYSJJMakeGroup(NSArray<NSString *> *urls, NSInteger pixels, double fps, double bitrate, BOOL isFallback) {
+    if (![urls isKindOfClass:NSArray.class] || urls.count == 0) return nil;
+    NSInteger p = pixels > 0 ? pixels : (NSInteger)8294400;
+    return @{
+        @"urls": urls, @"pixels": @(p), @"sortPixels": @(p),
+        @"fps": @(fps), @"bitrate": @(bitrate),
+        @"isFallback": @(isFallback), @"playbackKey": urls.firstObject
+    };
+}
+
+static NSString *DYSJJBuildRatioDefaultURL(NSString *uri) {
+    if (![uri isKindOfClass:NSString.class] || uri.length == 0) return nil;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"];
+    if ([uri rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
+    NSURLComponents *comp = [NSURLComponents componentsWithString:@"https://www.douyin.com/aweme/v1/play/"];
+    comp.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"video_id" value:uri],
+        [NSURLQueryItem queryItemWithName:@"ratio" value:@"default"],
+        [NSURLQueryItem queryItemWithName:@"line" value:@"0"]
+    ];
+    return comp.URL.absoluteString;
+}
+
 static BOOL DYOrigURLsSameStream(NSString *u1, NSString *u2) {
     if (u1.length == 0 || u2.length == 0) return NO;
     if ([u1 isEqualToString:u2]) return YES;
@@ -801,7 +1017,6 @@ static BOOL DYOrigURLsSameStream(NSString *u1, NSString *u2) {
 
 static BOOL DYOrigGroupIsCurrentStream(NSArray<NSString *> *urls, NSString *currentURL) {
     if (!currentURL.length || !urls.count) return NO;
-    // 若当前 URL 是本地代理地址而 urls 是远程地址，按 group 前缀与路径比对；命中任一即视为当前流
     NSUInteger checkCount = MIN(urls.count, (NSUInteger)3);
     for (NSUInteger i = 0; i < checkCount; i++) {
         if (DYOrigURLsSameStream(urls[i], currentURL)) return YES;
@@ -809,438 +1024,80 @@ static BOOL DYOrigGroupIsCurrentStream(NSArray<NSString *> *urls, NSString *curr
     return NO;
 }
 
-// 从 gearName（如 4k / 2k / 1080p）估计分辨率，用于 AWEVideoBSModel（自身无 width/height 属性）排档位
-static void DYOrigEstimateDimsFromGearName(id item, NSInteger vmW, NSInteger vmH, NSInteger *outW, NSInteger *outH) {
-    NSString *gear = nil;
-    for (NSString *k in @[@"gearName", @"gear_name", @"gear", @"ratio", @"qualityName", @"definition"]) {
-        id v = DYOrigProp(item, k);
-        if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) { gear = [(NSString *)v lowercaseString]; break; }
-    }
-    if (!gear.length) return;
-    NSInteger longSide = 0, shortSide = 0;
-    if ([gear containsString:@"4k"] || [gear containsString:@"2160"]) { longSide = 3840; shortSide = 2160; }
-    else if ([gear containsString:@"2k"] || [gear containsString:@"1440"]) { longSide = 2560; shortSide = 1440; }
-    else if ([gear containsString:@"1080"]) { longSide = 1920; shortSide = 1080; }
-    else if ([gear containsString:@"720"]) { longSide = 1280; shortSide = 720; }
-    else if ([gear containsString:@"540"]) { longSide = 960; shortSide = 540; }
-    else if ([gear containsString:@"480"]) { longSide = 854; shortSide = 480; }
-    if (longSide > 0 && shortSide > 0) {
-        BOOL landscape = (vmW > vmH);
-        if (outW) *outW = landscape ? longSide : shortSide;
-        if (outH) *outH = landscape ? shortSide : longSide;
-    }
-}
-
-static NSDictionary *DYOrigGroupFromBitrateItem(id item, id videoModel, NSInteger vmW, NSInteger vmH, NSString *currentURL, BOOL fromOrigin) {
-    (void)videoModel;
-    if ([item isKindOfClass:NSString.class] || [item isKindOfClass:NSData.class]) {
-        item = DYOrigResolveJSONContainer(item);
-    }
-    if (!item || item == NSNull.null) return nil;
-    NSMutableArray<NSString *> *urls = [NSMutableArray array];
-    DYOrigCollectURLsFromValue(item, urls, 0);
-    if (urls.count == 0) return nil;
-    if (urls.count > 4) urls = [[urls subarrayWithRange:NSMakeRange(0, 4)] mutableCopy];
-
-    NSArray<NSString *> *wk = @[@"imageWidth", @"width", @"videoWidth", @"video_width", @"bitWidth", @"playWidth"];
-    NSArray<NSString *> *hk = @[@"imageHeight", @"height", @"videoHeight", @"video_height", @"bitHeight", @"playHeight"];
-    NSInteger realW = DYOrigIntegerFromKeys(item, wk);
-    NSInteger realH = DYOrigIntegerFromKeys(item, hk);
-    for (NSString *ck in @[@"playAddr", @"play_addr", @"playURL", @"play_url", @"h264URL"]) {
-        id container = DYOrigProp(item, ck);
-        if (!container || container == NSNull.null) continue;
-        if (realW <= 0) realW = DYOrigIntegerFromKeys(container, wk);
-        if (realH <= 0) realH = DYOrigIntegerFromKeys(container, hk);
-    }
-    if (realW <= 0 || realH <= 0) {
-        for (NSString *ek in @[@"videoExtraDic", @"videoExtra", @"extra"]) {
-            id ex = DYOrigResolveJSONContainer(DYOrigProp(item, ek));
-            if (!ex || ex == NSNull.null) continue;
-            if (realW <= 0) realW = DYOrigIntegerFromKeys(ex, wk);
-            if (realH <= 0) realH = DYOrigIntegerFromKeys(ex, hk);
-        }
-    }
-    NSInteger gearW = 0, gearH = 0;
-    if (realW <= 0 || realH <= 0) {
-        DYOrigEstimateDimsFromGearName(item, vmW, vmH, &gearW, &gearH);
-        if (realW <= 0 && gearW > 0) realW = gearW;
-        if (realH <= 0 && gearH > 0) realH = gearH;
-    }
-    NSInteger pixels = (realW > 0 && realH > 0) ? (NSInteger)((double)realW * (double)realH) : 0;
-    if (pixels > 8847360) return nil;
-    if (DYOrigGroupIsCurrentStream(urls, currentURL)) return nil;
-
-    double br = DYOrigBitrateScore(item);
-    NSString *pbKey = nil;
-    id playAddr = DYOrigProp(item, @"playAddr");
-    if (playAddr) {
-        id keyObj = DYOrigProp(playAddr, @"key");
-        if ([keyObj isKindOfClass:NSString.class]) pbKey = keyObj;
-        if (!pbKey.length) {
-            id keyObj2 = DYOrigProp(playAddr, @"urlKey");
-            if ([keyObj2 isKindOfClass:NSString.class]) pbKey = keyObj2;
-        }
-    }
-
-    // sortPixels：已知像素优先；未知像素的 origin 原画档给一个 vmW*vmH 的候选排序分（不写入 pixels 以免虚报）
-    NSInteger vmPix = (vmW > 0 && vmH > 0) ? MIN((NSInteger)((double)vmW * (double)vmH), (NSInteger)8294400) : 0;
-    NSInteger sortPixels = pixels > 0 ? pixels : (fromOrigin ? vmPix : 0);
-
-    NSMutableDictionary *g = [NSMutableDictionary dictionary];
-    g[@"urls"] = [urls copy];
-    if (realW > 0) g[@"w"] = @(realW);
-    if (realH > 0) g[@"h"] = @(realH);
-    g[@"pixels"] = @(MAX(0, pixels));
-    g[@"sortPixels"] = @(MAX(0, sortPixels));
-    g[@"fromOrigin"] = @(fromOrigin);
-    g[@"fps"] = @(DYOrigDoubleFromKeys(item, @[@"videoFPS", @"fps", @"FPS", @"video_fps"]));
-    g[@"bitrate"] = @(br);
-    if (pbKey.length) g[@"playbackKey"] = pbKey;
-    return g;
-}
-
-static NSArray *DYOrigNormalizedBitrateItems(id raw) {
-    id resolved = raw;
-    if ([resolved isKindOfClass:NSData.class]) {
-        resolved = [NSJSONSerialization JSONObjectWithData:(NSData *)resolved options:0 error:nil];
-    } else if ([resolved isKindOfClass:NSString.class]) {
-        NSData *d = [(NSString *)resolved dataUsingEncoding:NSUTF8StringEncoding];
-        if (d) resolved = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-    }
-    if ([resolved isKindOfClass:NSArray.class]) return (NSArray *)resolved;
-    if ([resolved isKindOfClass:NSDictionary.class]) {
-        NSArray *vals = [(NSDictionary *)resolved allValues];
-        return [vals sortedArrayUsingComparator:^NSComparisonResult(id obj1, id obj2) {
-            double sa = DYOrigBitrateScore(obj1), sb = DYOrigBitrateScore(obj2);
-            if (sa == sb) return NSOrderedSame;
-            return sa > sb ? NSOrderedAscending : NSOrderedDescending;
-        }];
-    }
-    return @[];
-}
-
-// 抖音优化 0x4f2ffc + 0x7b8d34：/aweme/v1/play 通过 ratio 参数下发对应清晰度片源（default 为默认源，4k 请求 4K 片源）
-static NSString *DYOrigBuildPlayURLWithRatio(NSString *uri, NSString *ratio) {
-    if (![uri isKindOfClass:NSString.class] || uri.length == 0) return nil;
-    if (![ratio isKindOfClass:NSString.class] || ratio.length == 0) ratio = @"default";
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"];
-    if ([uri rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
-
-    NSURLComponents *comp = [NSURLComponents componentsWithString:@"https://www.douyin.com/aweme/v1/play/"];
-    comp.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"video_id" value:uri],
-        [NSURLQueryItem queryItemWithName:@"ratio" value:ratio],
-        [NSURLQueryItem queryItemWithName:@"line" value:@"0"]
-    ];
-    return comp.URL.absoluteString;
-}
-
-static id DYOrigResolveJSONContainer(id raw) {
-    id resolved = raw;
-    for (int round = 0; round < 2; round++) {
-        if ([resolved isKindOfClass:NSData.class]) {
-            resolved = [NSJSONSerialization JSONObjectWithData:(NSData *)resolved options:0 error:nil];
-        } else if ([resolved isKindOfClass:NSString.class]) {
-            NSString *s = [(NSString *)resolved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (![s hasPrefix:@"{"] && ![s hasPrefix:@"["]) return nil;
-            NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
-            resolved = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        } else {
-            break;
-        }
-    }
-    return resolved;
-}
-
-static NSArray<NSString *> *DYOrigExtraBitrateKeys(void) {
-    return @[@"bitrateModels_origin", @"bitrateRawData", @"manualBitrateModels", @"bitrateModels", @"bitRateList", @"bit_rate", @"bitrate_models"];
-}
-
-static BOOL DYOrigValueLooksLikeBitrateItem(id v) {
-    if (!v || v == NSNull.null) return NO;
-    for (NSString *k in @[@"playAddr", @"play_addr", @"originURLList", @"urlList", @"playURLList", @"playURL", @"url", @"alternative_urls"]) {
-        id val = DYOrigProp(v, k);
-        if (val && val != NSNull.null) return YES;
-    }
-    return NO;
-}
-
-static void DYOrigAppendItemGroup(id item, id videoModel, NSInteger vmW, NSInteger vmH, NSString *excludeURL,
-                                  NSMutableArray<NSDictionary *> *outGroups, NSMutableSet<NSString *> *seenPrimary, BOOL fromOrigin) {
-    if ([item isKindOfClass:NSString.class] || [item isKindOfClass:NSData.class]) {
-        item = DYOrigResolveJSONContainer(item);
-    }
-    if (!DYOrigValueLooksLikeBitrateItem(item)) return;
-    NSDictionary *g = DYOrigGroupFromBitrateItem(item, videoModel, vmW, vmH, excludeURL, fromOrigin);
-    if (!g) return;
-    NSString *p = g[@"urls"][0];
-    if (p.length == 0 || [seenPrimary containsObject:p]) return;
-    [seenPrimary addObject:p];
-    [outGroups addObject:g];
-}
-
-// 解析 videoExtraDic / videoExtraDicInfo / videoExtra / video_extra 及 dashInfo / dashDicVideoModel 中嵌套的码率数组（4K 档常藏在这里）
-static void DYOrigCollectExtraGroups(id rawExtra, id videoModel, NSInteger vmW, NSInteger vmH, NSString *excludeURL,
-                                     NSMutableArray<NSDictionary *> *outGroups, NSMutableSet<NSString *> *seenPrimary, NSUInteger depth, BOOL fromOrigin) {
-    if (!rawExtra || rawExtra == NSNull.null || depth > 3 || outGroups.count > 160) return;
-    id resolved = DYOrigResolveJSONContainer(rawExtra);
-    if (!resolved || resolved == NSNull.null) return;
-    if ([resolved isKindOfClass:NSArray.class]) {
-        for (id item in (NSArray *)resolved) {
-            DYOrigAppendItemGroup(item, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, fromOrigin);
-        }
-        return;
-    }
-    if ([resolved isKindOfClass:NSDictionary.class]) {
-        NSDictionary *dict = (NSDictionary *)resolved;
-        if (DYOrigValueLooksLikeBitrateItem(dict)) {
-            DYOrigAppendItemGroup(dict, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, fromOrigin);
-        }
-        NSMutableSet *visitedVals = [NSMutableSet set];
-        NSArray<NSString *> *extraKeys = [DYOrigExtraBitrateKeys() arrayByAddingObjectsFromArray:@[@"video_list", @"videoList", @"play_addr", @"playAddr"]];
-        for (NSString *bk in extraKeys) {
-            id sub = dict[bk];
-            if (!sub || sub == NSNull.null) continue;
-            [visitedVals addObject:sub];
-            id subResolved = DYOrigResolveJSONContainer(sub);
-            if ([subResolved isKindOfClass:NSArray.class]) {
-                for (id item in (NSArray *)subResolved) {
-                    DYOrigAppendItemGroup(item, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, fromOrigin);
-                }
-            } else if ([subResolved isKindOfClass:NSDictionary.class]) {
-                for (id val in [(NSDictionary *)subResolved allValues]) {
-                    if (DYOrigValueLooksLikeBitrateItem(val)) {
-                        DYOrigAppendItemGroup(val, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, fromOrigin);
-                    } else if (depth + 1 < 3) {
-                        DYOrigCollectExtraGroups(val, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, depth + 1, fromOrigin);
-                    }
-                }
-            }
-        }
-        if (depth < 2) {
-            NSUInteger checked = 0;
-            for (id key in dict) {
-                if (checked >= 24) break;
-                id val = dict[key];
-                if (![val isKindOfClass:NSDictionary.class] && ![val isKindOfClass:NSArray.class] && ![val isKindOfClass:NSString.class]) continue;
-                if ([visitedVals containsObject:val]) continue;
-                checked += 1;
-                DYOrigCollectExtraGroups(val, videoModel, vmW, vmH, excludeURL, outGroups, seenPrimary, depth + 1, fromOrigin);
-            }
-        }
-    }
-}
-
-// 抖音优化 0x118e0d8：按 sortPixels（已知 pixels 或 origin 档排序分）-> fps -> bitrate 依次降序
-static NSComparisonResult DYOrigCompareGroupsByPixelsFirst(id obj1, id obj2) {
-    NSInteger p1 = [obj1[@"sortPixels"] integerValue], p2 = [obj2[@"sortPixels"] integerValue];
-    if (p1 != p2) return p1 > p2 ? NSOrderedAscending : NSOrderedDescending;
-    double f1 = [obj1[@"fps"] doubleValue], f2 = [obj2[@"fps"] doubleValue];
-    if (fabs(f1 - f2) > 0.01) return f1 > f2 ? NSOrderedAscending : NSOrderedDescending;
-    double b1 = [obj1[@"bitrate"] doubleValue], b2 = [obj2[@"bitrate"] doubleValue];
-    if (b1 == b2) return NSOrderedSame;
-    return b1 > b2 ? NSOrderedAscending : NSOrderedDescending;
-}
-
-// 抖音优化 0x7b8d34：将 /aweme/v1/play 链接的 query 中 ratio/resolution 等键替换为指定 ratio（不带 SJJ 内部标记参数）
-static NSString *DYOrigRewritePlayURLRatio(NSString *baseURL, NSString *ratio) {
-    if (![baseURL isKindOfClass:NSString.class] || baseURL.length == 0) return nil;
-    NSURL *url = [NSURL URLWithString:baseURL];
-    if (!url) return nil;
-    NSString *host = url.host.lowercaseString ?: @"";
-    NSString *path = url.path.lowercaseString ?: @"";
-    if (![path containsString:@"/aweme/v1/play"]) return nil;
-    if (![host containsString:@"douyin.com"] && ![host containsString:@"amemv.com"]) return nil;
-
-    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-    NSSet *dropKeys = [NSSet setWithArray:@[@"ratio", @"resolution", @"video_quality", @"play_addr_quality", @"sjj_pro_direct", @"sjj_pro_signed"]];
-    NSMutableArray<NSURLQueryItem *> *kept = [NSMutableArray array];
-    NSMutableSet<NSString *> *seenNames = [NSMutableSet set];
-    for (NSURLQueryItem *it in comp.queryItems) {
-        NSString *lower = it.name.lowercaseString ?: @"";
-        if (lower.length == 0 || [dropKeys containsObject:lower] || [seenNames containsObject:lower]) continue;
-        [seenNames addObject:lower];
-        [kept addObject:it];
-    }
-    [kept addObject:[NSURLQueryItem queryItemWithName:@"ratio" value:ratio]];
-    comp.queryItems = kept;
-    return comp.URL.absoluteString;
-}
-
-// 抖音优化 playURL/setBitrateModels 注入 ratio=4k&sjj_pro_signed=1 的机制等价实现：
-// 收集 playURL 与各码率模型里的 /aweme/v1/play 基础 URL，改写为 ratio=4k，同时生成干净的 video_id + ratio=4k 官方链接
-static NSArray<NSString *> *DYOrigCollectRatio4KPlayURLs(id videoModel, NSString **outURI) {
-    NSMutableArray *urlContainers = [NSMutableArray array];
-    for (NSString *ck in @[@"playURL", @"play_url", @"playAddr", @"h264URL"]) {
-        id c = DYOrigProp(videoModel, ck);
-        if (c && c != NSNull.null) [urlContainers addObject:c];
-    }
-    for (NSString *field in @[@"bitrateModels_origin", @"manualBitrateModels", @"bitrateModels"]) {
-        id raw = DYOrigProp(videoModel, field);
-        for (id item in DYOrigNormalizedBitrateItems(raw)) {
-            if (urlContainers.count >= 64) break;
-            id pa = DYOrigProp(item, @"playAddr");
-            [urlContainers addObject:(pa ?: item)];
-        }
-    }
-
-    NSMutableArray<NSString *> *ratioURLs = [NSMutableArray array];
-    NSString *foundURI = nil;
-    for (id container in urlContainers) {
-        NSMutableArray<NSString *> *found = [NSMutableArray array];
-        DYOrigCollectURLsFromValue(container, found, 0);
-        for (NSString *u in found) {
-            if (![u isKindOfClass:NSString.class]) continue;
-            NSString *ru = DYOrigRewritePlayURLRatio(u, @"4k");
-            if (ru.length && ![ratioURLs containsObject:ru] && ratioURLs.count < 6) {
-                [ratioURLs addObject:ru];
-            }
-            if (!foundURI.length) {
-                NSURLComponents *c = [NSURLComponents componentsWithString:u];
-                for (NSURLQueryItem *it in c.queryItems) {
-                    if ([it.name isEqualToString:@"video_id"] && it.value.length) {
-                        if (DYOrigBuildPlayURLWithRatio(it.value, @"4k").length) {
-                            foundURI = it.value;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (!foundURI.length) {
-        for (NSString *uk in @[@"uri", @"URI", @"videoURI", @"videoUri"]) {
-            id cand = DYOrigProp(videoModel, uk);
-            if (![cand isKindOfClass:NSString.class]) continue;
-            if (DYOrigBuildPlayURLWithRatio(cand, @"4k").length) { foundURI = cand; break; }
-        }
-    }
-    if (!foundURI.length) {
-        for (id container in urlContainers) {
-            id cand = DYOrigProp(container, @"uri");
-            if (![cand isKindOfClass:NSString.class]) continue;
-            if (DYOrigBuildPlayURLWithRatio(cand, @"4k").length) { foundURI = cand; break; }
-        }
-    }
-
-    NSString *clean4K = DYOrigBuildPlayURLWithRatio(foundURI, @"4k");
-    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
-    if (clean4K.length) [ordered addObject:clean4K];
-    for (NSString *ru in ratioURLs) {
-        if (![ordered containsObject:ru] && ordered.count < 4) [ordered addObject:ru];
-    }
-    if (outURI) *outURI = foundURI;
-    return [ordered copy];
-}
-
 static NSArray<NSDictionary *> *DYOrigBuildNativeOriginalGroups(id videoModel, NSString *currentURL, BOOL allowCurrentURL) {
-    NSMutableArray<NSDictionary *> *allGroups = [NSMutableArray array];
+    (void)currentURL;
+    (void)allowCurrentURL;
+    NSMutableArray<NSString *> *workIDs = [NSMutableArray array];
+    for (NSString *k in @[@"uri", @"URI"]) {
+        id v = DYOrigKVC(videoModel, k);
+        if ([v isKindOfClass:NSString.class] && [(NSString *)v length] && ![workIDs containsObject:v]) [workIDs addObject:v];
+    }
+    id pu = DYOrigKVC(videoModel, @"playURL");
+    if (pu && pu != NSNull.null) {
+        id uuri = DYOrigKVC(pu, @"URI");
+        if ([uuri isKindOfClass:NSString.class] && [(NSString *)uuri length] && ![workIDs containsObject:uuri]) [workIDs addObject:uuri];
+    }
+
+    NSMutableArray<NSDictionary *> *cands = [NSMutableArray array];
     NSMutableSet<NSString *> *seenPrimary = [NSMutableSet set];
-    NSString *excludeURL = allowCurrentURL ? nil : currentURL;
-
-    NSInteger vmW = DYOrigIntegerFromKeys(videoModel, @[@"width", @"imageWidth", @"videoWidth"]);
-    NSInteger vmH = DYOrigIntegerFromKeys(videoModel, @[@"height", @"imageHeight", @"videoHeight"]);
-
-    // 1. 抖音优化码率模型字段（0x118cbc0）统一进入候选池按 sortPixels/fps/bitrate 排序
-    // bitrateModels_origin 是原画列表，排最优先探测的档位来源
-    NSArray<NSString *> *bitrateFields = @[@"bitrateModels_origin", @"bitrateRawData", @"manualBitrateModels", @"bitrateModels", @"bitRateList", @"bit_rate"];
-    for (NSString *field in bitrateFields) {
-        id raw = DYOrigProp(videoModel, field);
-        if (!raw || raw == NSNull.null) continue;
-        NSArray *items = DYOrigNormalizedBitrateItems(raw);
-        BOOL fromOrigin = [field isEqualToString:@"bitrateModels_origin"];
-        for (id item in items) {
-            DYOrigAppendItemGroup(item, videoModel, vmW, vmH, excludeURL, allGroups, seenPrimary, fromOrigin);
-        }
+    for (id item in DYSJJBuildBitratePool(videoModel)) {
+        NSDictionary *g = DYSJJCandidateFromItem(item);
+        if (!g) continue;
+        NSString *p = g[@"primary"];
+        if (!p.length || [seenPrimary containsObject:p]) continue;
+        [seenPrimary addObject:p];
+        [cands addObject:g];
     }
 
-    // 2. 补挖 videoExtraDic / videoExtra 与 dashInfo / dashDicVideoModel 中的高清档位
-    for (NSString *ek in @[@"videoExtraDic", @"videoExtraDicInfo", @"videoExtra", @"video_extra", @"dashInfo", @"dashDicVideoModel"]) {
-        id extraRaw = DYOrigProp(videoModel, ek);
-        if (extraRaw && extraRaw != NSNull.null) {
-            DYOrigCollectExtraGroups(extraRaw, videoModel, vmW, vmH, excludeURL, allGroups, seenPrimary, 0, NO);
-        }
+    NSMutableArray<NSDictionary *> *fourK = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *gear4K = [NSMutableArray array];
+    for (NSDictionary *g in cands) {
+        if ([g[@"pixels"] doubleValue] >= 8294400.0) [fourK addObject:g];
+        else if ([g[@"gear4K"] boolValue]) [gear4K addObject:g];
     }
-
-    // 全局按 sortPixels -> fps -> bitrate 降序排，再按同流去重（严禁不同清晰度混在同一组 urls 里）
-    [allGroups sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
-        return DYOrigCompareGroupsByPixelsFirst(obj1, obj2);
-    }];
-    NSMutableArray<NSDictionary *> *ranked = [NSMutableArray array];
-    for (NSDictionary *g in allGroups) {
-        NSString *u0 = g[@"urls"][0];
-        BOOL dup = NO;
-        for (NSDictionary *kept in ranked) {
-            if (DYOrigURLsSameStream(u0, kept[@"urls"][0])) { dup = YES; break; }
-        }
-        if (!dup) [ranked addObject:g];
+    NSComparisonResult (^cmpBlock)(id, id) = ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double pa = [a[@"pixels"] doubleValue], pb = [b[@"pixels"] doubleValue];
+        if (fabs(pa - pb) > 0.5) return pa > pb ? NSOrderedAscending : NSOrderedDescending;
+        double fa = [a[@"fps"] doubleValue], fb = [b[@"fps"] doubleValue];
+        if (fabs(fa - fb) > 0.01) return fa > fb ? NSOrderedAscending : NSOrderedDescending;
+        double ba = [a[@"bitrate"] doubleValue], bb = [b[@"bitrate"] doubleValue];
+        if (fabs(ba - bb) < 0.5) return NSOrderedSame;
+        return ba > bb ? NSOrderedAscending : NSOrderedDescending;
+    };
+    NSArray *sorted4K = [fourK sortedArrayUsingComparator:cmpBlock];
+    NSMutableArray<NSDictionary *> *strict4K = [NSMutableArray array];
+    for (NSDictionary *g in sorted4K) {
+        if (DYSJJIsDirectPlayableURL(g[@"primary"], YES, workIDs)) [strict4K addObject:g];
     }
-
-    // 3. 兜底：original_play（ratio=default，独立单 URL 组）与 video 直接 playURL（不混进高清组，也不虚报像素）
-    NSString *origPlayURL = nil;
-    NSString *foundURI = nil;
-    id directPlayAddr = DYOrigProp(videoModel, @"playAddr");
-    if (!directPlayAddr || directPlayAddr == NSNull.null) directPlayAddr = DYOrigProp(videoModel, @"play_addr");
-    NSMutableArray *uriSources = [NSMutableArray arrayWithObject:videoModel];
-    if (directPlayAddr) [uriSources addObject:directPlayAddr];
-    for (id srcObj in uriSources) {
-        for (NSString *uk in @[@"URI", @"uri", @"videoURI", @"videoUri", @"videoId", @"video_id", @"vid"]) {
-            id cand = DYOrigProp(srcObj, uk);
-            if (![cand isKindOfClass:NSString.class]) continue;
-            NSString *built = DYOrigBuildPlayURLWithRatio(cand, @"default");
-            if (built.length) { origPlayURL = built; foundURI = cand; break; }
-        }
-        if (origPlayURL.length) break;
-    }
-
-    NSString *ratio4KURI = nil;
-    NSArray<NSString *> *ratio4KURLs = DYOrigCollectRatio4KPlayURLs(videoModel, &ratio4KURI);
+    NSArray *ordered4K = (strict4K.count > 0) ? strict4K : sorted4K;
 
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
-    NSInteger kw = (vmW > vmH) ? 3840 : 2160;
-    NSInteger kh = (vmW > vmH) ? 2160 : 3840;
-    if (ratio4KURLs.count) {
-        // 第 1 组：ratio=4k 官方 4K 片源（与抖音优化 playURL 改写一致），同组 URLs 均为 ratio=4k
-        [result addObject:@{
-            @"urls": [ratio4KURLs subarrayWithRange:NSMakeRange(0, MIN(ratio4KURLs.count, (NSUInteger)4))],
-            @"w": @(kw), @"h": @(kh),
-            @"pixels": @(8294400), @"sortPixels": @(8294400),
-            @"fps": @0.0, @"bitrate": @0.0,
-            @"playbackKey": ratio4KURI ?: ratio4KURLs[0]
-        }];
-        // 第 2 组：纯 video_id + ratio=4k 单独作为独立候选
-        NSString *first4K = ratio4KURLs.firstObject;
-        if (first4K.length) {
-            [result addObject:@{
-                @"urls": @[first4K],
-                @"w": @(kw), @"h": @(kh),
-                @"pixels": @(8294400), @"sortPixels": @(8294400),
-                @"fps": @0.0, @"bitrate": @0.0,
-                @"playbackKey": ratio4KURI ?: first4K
-            }];
+    NSMutableSet<NSString *> *usedKeys = [NSMutableSet set];
+    for (NSDictionary *g in ordered4K) {
+        if (result.count >= 2) break;
+        NSString *sk = DYSJJStreamKey(g[@"primary"]);
+        if ([usedKeys containsObject:sk]) continue;
+        NSArray<NSString *> *bundle = DYSJJBuildMirrorBundle(g, cands, workIDs);
+        NSDictionary *kg = DYSJJMakeGroup(bundle, (NSInteger)MAX([g[@"pixels"] doubleValue], 8294400.0), [g[@"fps"] doubleValue], [g[@"bitrate"] doubleValue], NO);
+        if (kg) { [usedKeys addObject:sk]; [result addObject:kg]; }
+    }
+
+    if (result.count == 0 && gear4K.count > 0) {
+        for (NSDictionary *g in [gear4K sortedArrayUsingComparator:cmpBlock]) {
+            if (result.count >= 2) break;
+            NSArray<NSString *> *bundle = DYSJJBuildMirrorBundle(g, cands, workIDs);
+            NSDictionary *kg = DYSJJMakeGroup(bundle, 8294400, [g[@"fps"] doubleValue], [g[@"bitrate"] doubleValue], NO);
+            if (kg) [result addObject:kg];
         }
     }
 
-    // 第 3..4 组：只补真实宽高像素已达 4K 的现成组（不按 gearName 虚估像素），总候选严格不超过 4 组
-    for (NSDictionary *g in ranked) {
-        if (result.count >= 4) break;
-        if ([g[@"pixels"] integerValue] < (NSInteger)(8294400 * 0.85)) continue;
-        NSString *u0 = g[@"urls"][0];
-        BOOL dup = NO;
-        for (NSDictionary *kept in result) {
-            if (DYOrigURLsSameStream(u0, kept[@"urls"][0])) { dup = YES; break; }
+    if (result.count == 0) {
+        NSString *uri = workIDs.firstObject;
+        NSString *origURL = DYSJJBuildRatioDefaultURL(uri);
+        if (origURL.length) {
+            NSDictionary *kg = DYSJJMakeGroup(@[origURL], 8294400, 30.0, 0.0, YES);
+            if (kg) [result addObject:kg];
         }
-        if (!dup) [result addObject:g];
-    }
-    if (result.count == 0 && origPlayURL.length && (allowCurrentURL || !DYOrigGroupIsCurrentStream(@[origPlayURL], currentURL))) {
-        [result addObject:@{
-            @"urls": @[origPlayURL],
-            @"w": @(MAX(vmW, 0)), @"h": @(MAX(vmH, 0)),
-            @"pixels": @0, @"sortPixels": @0, @"isFallback": @YES,
-            @"fps": @0.0, @"bitrate": @0.0,
-            @"playbackKey": foundURI ?: origPlayURL
-        }];
     }
     return [result copy];
 }
@@ -2150,21 +2007,17 @@ static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx
         if (ctx.pollTick >= 2 && realDimsOK && curPixels >= (NSInteger)((double)targetP * 0.85) && playingEvidence) {
             ctx.finished = YES;
             if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
-            if (ctx.changedMediaLoader && ctx.ttEngine) {
-                DYOrigCallVoidBool(ctx.ttEngine, @"setMedialoaderEnable:", NO);
-                ctx.changedMediaLoader = NO;
-            }
+            // 原版成功保持 medialoaderEnable=YES，不在出首帧时切回普通加载器
             NSString *msg = [NSString stringWithFormat:@"当前播放：%ld × %ld", (long)rw, (long)rh];
             NSTimeInterval hold = DYOrigCapsuleHoldForText(msg, 3.2);
             DYOrigShowCapsuleWithAvatarImage(msg, hold, ctx.avatarURL, ctx.avatarImage);
             return;
         }
 
-        // 2. 每组最多 3.2s（完全未换源 4.0s），总准备硬超时 10.0s —— 绝不一直卡在「正在准备原画」
-        double groupBudget = (switchEvidence || playSourceChanged) ? 3.2 : 4.0;
-        BOOL lateStage = (totalElapsed >= 7.6 && elapsed >= 2.0);
-        if (totalElapsed >= 10.0 || elapsed >= groupBudget || lateStage) {
-            if (totalElapsed < 7.6 && groupIdx + 1 < ctx.groups.count) {
+        // 2. 每组最多 5.0s（完全未换源 5.4s），总准备硬超时 11.5s —— 完整给足真实 4K 组缓冲时间，绝不卡死胶囊
+        double groupBudget = (switchEvidence || playSourceChanged) ? 5.0 : 5.4;
+        if (totalElapsed >= 11.5 || elapsed >= groupBudget) {
+            if (totalElapsed < 10.5 && groupIdx + 1 < ctx.groups.count) {
                 DYOrigSubmitGroup(ctx, groupIdx + 1);
             } else {
                 DYOrigRestorePreviousSource(ctx);
