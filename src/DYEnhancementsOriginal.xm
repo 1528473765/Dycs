@@ -253,7 +253,7 @@ static void DYOrigAppendURLStrings(id value, NSMutableArray<NSString *> *urls) {
         for (id item in (NSArray *)value) DYOrigAppendURLStrings(item, urls);
         return;
     }
-    for (NSString *name in @[@"originURLList", @"URLList", @"urlList", @"playURLList"]) {
+    for (NSString *name in @[@"originURLList", @"URLList", @"urlList", @"playURLList", @"urls", @"url"]) {
         id nested = DYOrigProp(value, name);
         if (nested && nested != value) {
             NSUInteger before = urls.count;
@@ -312,8 +312,10 @@ static void DYOrigAppendCandidate(NSMutableArray<NSDictionary *> *list,
                                   NSString *fileCs,
                                   NSInteger width,
                                   NSInteger height,
-                                  NSString *excludeURL) {
-    NSArray<NSString *> *clean = DYOrigCleanURLs(rawURLs ?: @[], excludeURL);
+                                  double bitrate,
+                                  BOOL isOriginGear) {
+    // 保留组内完整 URL 列表作为备用地址，由外层按“整组是否等于当前流”过滤
+    NSArray<NSString *> *clean = DYOrigCleanURLs(rawURLs ?: @[], nil);
     if (clean.count == 0) return;
     NSString *primary = clean.firstObject;
     if (primary.length == 0 || [seenPrimary containsObject:primary]) return;
@@ -323,19 +325,59 @@ static void DYOrigAppendCandidate(NSMutableArray<NSDictionary *> *list,
     if ([fileCs isKindOfClass:NSString.class] && fileCs.length) entry[@"fileCs"] = fileCs;
     if (width > 0) entry[@"w"] = @(width);
     if (height > 0) entry[@"h"] = @(height);
+    entry[@"bitrate"] = @(bitrate);
+    entry[@"originGear"] = @(isOriginGear);
     [list addObject:entry];
+}
+
+// 严格判断两个 URL 是否指向同一码率流：aweme/v1/play 接口链接必须同时比较 video_id 和 ratio，不能只看 path
+static BOOL DYOrigURLsSameStream(NSString *u1, NSString *u2) {
+    if (u1.length == 0 || u2.length == 0) return NO;
+    if ([u1 isEqualToString:u2]) return YES;
+    NSURL *url1 = [NSURL URLWithString:u1];
+    NSURL *url2 = [NSURL URLWithString:u2];
+    if (!url1 || !url2) return NO;
+    if ([url1.path hasPrefix:@"/aweme/v1/play"] || [url2.path hasPrefix:@"/aweme/v1/play"]) {
+        NSURLComponents *c1 = [NSURLComponents componentsWithURL:url1 resolvingAgainstBaseURL:NO];
+        NSURLComponents *c2 = [NSURLComponents componentsWithURL:url2 resolvingAgainstBaseURL:NO];
+        NSString *vid1 = nil, *vid2 = nil, *r1 = nil, *r2 = nil;
+        for (NSURLQueryItem *it in c1.queryItems) {
+            if ([it.name isEqualToString:@"video_id"]) vid1 = it.value;
+            if ([it.name isEqualToString:@"ratio"]) r1 = it.value;
+        }
+        for (NSURLQueryItem *it in c2.queryItems) {
+            if ([it.name isEqualToString:@"video_id"]) vid2 = it.value;
+            if ([it.name isEqualToString:@"ratio"]) r2 = it.value;
+        }
+        if (vid1.length && vid2.length) {
+            return [vid1 isEqualToString:vid2] && (r1.length == 0 || r2.length == 0 || [r1 isEqualToString:r2]);
+        }
+        return NO;
+    }
+    if (url1.path.length >= 20 && url2.path.length >= 20 && [url1.path isEqualToString:url2.path]) return YES;
+    return NO;
+}
+
+// 判断某个候选组是否就是当前正在播放的码率流（检查组内前两个地址，防止换 CDN 镜像假装换清晰度）
+static BOOL DYOrigGroupIsCurrentStream(NSArray<NSString *> *urls, NSString *currentURL) {
+    if (!currentURL.length || !urls.count) return NO;
+    NSUInteger checkCount = MIN(urls.count, (NSUInteger)2);
+    NSUInteger hit = 0;
+    for (NSUInteger i = 0; i < checkCount; i++) {
+        if (DYOrigURLsSameStream(urls[i], currentURL)) hit += 1;
+    }
+    return hit > 0;
 }
 
 static NSArray<NSDictionary *> *DYOrigBuildOriginalCandidates(id videoModel, NSString *currentPlayURL, BOOL allowCurrentURL) {
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     if (!videoModel) return result;
-    NSString *excluded = allowCurrentURL ? nil : currentPlayURL;
 
     NSInteger vmW = (NSInteger)DYOrigNumberValue(videoModel, @"width").integerValue;
     NSInteger vmH = (NSInteger)DYOrigNumberValue(videoModel, @"height").integerValue;
 
-    // 1. bitrateModels_origin：官方原画码率档位（按码率从高到低）
+    // 1. bitrateModels_origin：官方原画码率档位（优先，按码率从高到低）
     id originList = DYOrigProp(videoModel, @"bitrateModels_origin");
     if ([originList isKindOfClass:NSArray.class] && ((NSArray *)originList).count) {
         NSArray *sorted = [(NSArray *)originList sortedArrayUsingComparator:^NSComparisonResult(id obj1, id obj2) {
@@ -352,11 +394,13 @@ static NSArray<NSDictionary *> *DYOrigBuildOriginalCandidates(id videoModel, NSS
             NSString *fileCs = DY778Identifier(DYOrigProp(playAddr, @"fileCs"));
             NSInteger w = (NSInteger)DYOrigNumberValue(playAddr, @"imageWidth").integerValue;
             NSInteger h = (NSInteger)DYOrigNumberValue(playAddr, @"imageHeight").integerValue;
-            DYOrigAppendCandidate(result, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, excluded);
+            if (w <= 0) w = (NSInteger)DYOrigNumberValue(bs, @"videoWidth").integerValue;
+            if (h <= 0) h = (NSInteger)DYOrigNumberValue(bs, @"videoHeight").integerValue;
+            DYOrigAppendCandidate(result, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, DYOrigBSScore(bs), YES);
         }
     }
 
-    // 2. 最高码率的其他码率源（按码率从高到低，跳过与当前播放完全相同的 URL）
+    // 2. 其它码率档位：按码率从高到低排序，仅保留码率最高的几档，绝不再混入普通下载流（h264DownloadURL 等）
     NSMutableArray *bsCandidates = [NSMutableArray array];
     for (NSString *key in @[@"manualBitrateModels", @"bitrateModels", @"switchableGears"]) {
         id arr = DYOrigProp(videoModel, key);
@@ -372,7 +416,18 @@ static NSArray<NSDictionary *> *DYOrigBuildOriginalCandidates(id videoModel, NSS
         if (sa == sb) return NSOrderedSame;
         return sa > sb ? NSOrderedAscending : NSOrderedDescending;
     }];
+    NSMutableArray<NSDictionary *> *tierGroups = [NSMutableArray array];
     for (id bs in bsCandidates) {
+        double br = DYOrigBSScore(bs);
+        // 相同码率档位去重，避免一组码率占多个位置
+        BOOL dupBitrate = NO;
+        if (br > 0) {
+            for (NSDictionary *exist in tierGroups) {
+                double eb = [exist[@"bitrate"] doubleValue];
+                if (eb > 0 && fabs(eb - br) / MAX(eb, br) < 0.03) { dupBitrate = YES; break; }
+            }
+        }
+        if (dupBitrate) continue;
         NSMutableArray<NSString *> *raw = [NSMutableArray array];
         DYOrigAppendURLStrings(DYOrigProp(bs, @"playURLList"), raw);
         DYOrigAppendURLStrings(DYOrigProp(bs, @"playAddr"), raw);
@@ -381,20 +436,25 @@ static NSArray<NSDictionary *> *DYOrigBuildOriginalCandidates(id videoModel, NSS
         NSString *fileCs = DY778Identifier(DYOrigProp(playAddr, @"fileCs"));
         NSInteger w = (NSInteger)DYOrigNumberValue(playAddr, @"imageWidth").integerValue;
         NSInteger h = (NSInteger)DYOrigNumberValue(playAddr, @"imageHeight").integerValue;
-        DYOrigAppendCandidate(result, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, excluded);
+        if (w <= 0) w = (NSInteger)DYOrigNumberValue(bs, @"videoWidth").integerValue;
+        if (h <= 0) h = (NSInteger)DYOrigNumberValue(bs, @"videoHeight").integerValue;
+        NSUInteger before = tierGroups.count;
+        DYOrigAppendCandidate(tierGroups, seen, raw, fileCs, w > 0 ? w : vmW, h > 0 ? h : vmH, br, NO);
+        if (tierGroups.count > before && tierGroups.count >= 3) break;
     }
 
-    // 3. h264DownloadURL / downloadURL / playURL（play_addr）/ h264URL
-    for (NSString *key in @[@"h264DownloadURL", @"downloadURL", @"playURL", @"h264URL"]) {
-        id urlModel = DYOrigProp(videoModel, key);
-        if (!urlModel || urlModel == NSNull.null) continue;
-        NSMutableArray<NSString *> *raw = [NSMutableArray array];
-        DYOrigAppendURLStrings(urlModel, raw);
-        NSString *fileCs = DY778Identifier(DYOrigProp(urlModel, @"fileCs"));
-        DYOrigAppendCandidate(result, seen, raw, fileCs, vmW, vmH, excluded);
+    NSMutableArray<NSDictionary *> *filtered = [NSMutableArray array];
+    for (NSDictionary *g in result) {
+        if (!allowCurrentURL && currentPlayURL.length > 0 && DYOrigGroupIsCurrentStream(g[@"urls"], currentPlayURL)) continue;
+        [filtered addObject:g];
+    }
+    for (NSDictionary *g in tierGroups) {
+        if (!allowCurrentURL && currentPlayURL.length > 0 && DYOrigGroupIsCurrentStream(g[@"urls"], currentPlayURL)) continue;
+        if (filtered.count >= 5) break;
+        [filtered addObject:g];
     }
 
-    return [result copy];
+    return [filtered copy];
 }
 
 #pragma mark - 当前播放器与内核查找
@@ -649,6 +709,11 @@ static id DYOrigBestUniPlayer(NSArray *players) {
 @property (nonatomic) NSInteger expectedH;
 @property (nonatomic) BOOL finished;
 @property (nonatomic) BOOL isParseSwitch;
+@property (nonatomic) double groupSubmitWall;
+@property (nonatomic) NSUInteger pollTick;
+@property (nonatomic) double prevPollTime;
+@property (nonatomic) double prevPollWall;
+@property (nonatomic) double pollBaselineTime;
 @end
 
 @implementation DYOrigSwitchContext
@@ -892,21 +957,14 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
         if (!srcCls) srcCls = [ctx.prevBSimSource class];
         id src = srcCls ? [[srcCls alloc] init] : nil;
         if (src) {
-            NSString *vid = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"videoID"));
-            if (!vid.length && !ctx.isParseSwitch) vid = DY778Identifier(DYOrigCallObject(ctx.uniPlayer, @"videoID"));
-            NSString *ukey = [NSString stringWithFormat:@"%@.origin.%llu", ctx.isParseSwitch ? @"parse" : (vid ?: @"dyvideo"),
+            NSString *ukey = [NSString stringWithFormat:@"%@.origin.%llu", ctx.isParseSwitch ? @"parse" : @"local",
                               (unsigned long long)llround([[NSDate date] timeIntervalSince1970] * 1000.0)];
             ctx.activeURLKey = ukey;
-            NSString *fileCs = g[@"fileCs"];
 
-            // 外部解析直链不继承旧源的 videoID 和 fileCs（避免按内部 vid 模型拉取或串码流校验导致死缓冲）
-            if (!ctx.isParseSwitch) {
-                if (!fileCs.length) fileCs = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"fileCs"));
-                DYOrigSetKVC(src, @"videoID", vid);
-            }
+            // 本地原画与解析直链都不继承旧源的 videoID / fileCs：
+            // 保留 videoID 会让 BDSim/TTVideoEngine 按内部视频模型重新解析回原来的默认清晰度，忽略传入的 playURLs。
             DYOrigSetKVC(src, @"playURLs", urls);
             DYOrigSetKVC(src, @"urlKey", ukey);
-            if (fileCs.length) DYOrigSetKVC(src, @"fileCs", fileCs);
             DYOrigSetKVC(src, @"ownPlayerPlayWithURLs", @YES);
             DYOrigSetKVC(src, @"hasOwnPlayerPlayWithURLs", @YES);
             DYOrigSetKVC(src, @"dashVideoInfo", nil);
@@ -962,53 +1020,76 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
     DYOrigScheduleGroupCheck(ctx, index);
 }
 
-static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
-    NSArray<NSNumber *> *delays = ctx.isParseSwitch ? @[@2.5, @5.0, @8.5] : @[@1.5, @2.8, @4.4];
-    for (NSUInteger i = 0; i < delays.count; i++) {
-        double delay = delays[i].doubleValue;
-        BOOL isLast = (i == delays.count - 1);
-        BOOL allowModelFallback = (i >= 1);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (ctx.finished || ctx != gDYOrigActiveCtx || ctx.groupIndex != groupIdx) return;
-            NSDictionary *g = ctx.groups[groupIdx];
-            NSArray<NSString *> *urls = g[@"urls"];
+static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
+    if (!ctx || ctx.finished || ctx != gDYOrigActiveCtx || ctx.groupIndex != groupIdx) return;
+    NSDictionary *g = ctx.groups[groupIdx];
+    NSArray<NSString *> *urls = g[@"urls"];
 
-            NSInteger w = 0, h = 0;
-            BOOL sizeOK = DYOrigContextReadSize(ctx, &w, &h, allowModelFallback);
-            NSString *nowURL = DYOrigEngineCurrentURL(ctx.ttEngine, ctx.uniPlayer);
-            NSString *uniURLKey = DY778Identifier(DYOrigCallObject(DYOrigProp(ctx.uniPlayer, @"source"), @"urlKey"));
-            BOOL keyMatched = (ctx.activeURLKey.length && uniURLKey.length && [ctx.activeURLKey isEqualToString:uniURLKey]);
-            BOOL urlMatched = keyMatched || DYOrigGroupMatchesCurrentURL(urls, nowURL);
-            double nowT = DYOrigContextTime(ctx);
+    double wall = [[NSDate date] timeIntervalSince1970];
+    double elapsed = wall - ctx.groupSubmitWall;
+    double maxWait = ctx.isParseSwitch ? 12.0 : 6.5;
 
-            // 必须真实播放进度推进才算成功，避免解析源卡缓冲时因 urlKey 匹配而误报成功（导致不触发恢复）。
-            BOOL timeAdvanced = (ctx.resumeTime > 0.3) ? (nowT > 0.2 && fabs(nowT - ctx.resumeTime) > 0.12)
-                                                       : (nowT > 0.2);
-            BOOL confirmed = NO;
-            if (timeAdvanced && urlMatched) confirmed = YES;
-            if (i >= 1 && timeAdvanced && sizeOK) confirmed = YES;
+    NSInteger w = 0, h = 0;
+    BOOL sizeOK = DYOrigContextReadSize(ctx, &w, &h, NO);
+    NSString *nowURL = DYOrigEngineCurrentURL(ctx.ttEngine, ctx.uniPlayer);
+    NSString *uniURLKey = DY778Identifier(DYOrigCallObject(DYOrigProp(ctx.uniPlayer, @"source"), @"urlKey"));
+    BOOL keyMatched = (ctx.activeURLKey.length && uniURLKey.length && [ctx.activeURLKey isEqualToString:uniURLKey]);
+    BOOL urlMatched = keyMatched || DYOrigGroupMatchesCurrentURL(urls, nowURL);
+    double nowT = DYOrigContextTime(ctx);
 
-            if (confirmed) {
-                ctx.finished = YES;
-                if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
-                if (w <= 0 || h <= 0) DYOrigContextReadSize(ctx, &w, &h, YES);
-                if (w > 0 && h > 0) {
-                    DYOrigShowCapsule([NSString stringWithFormat:@"当前播放：%ld × %ld", (long)w, (long)h], 2.8);
-                } else {
-                    DYOrigShowCapsule(@"已切换原画播放", 2.4);
-                }
-                return;
-            }
-
-            if (isLast) {
-                if (groupIdx + 1 < ctx.groups.count) {
-                    DYOrigSubmitGroup(ctx, groupIdx + 1);
-                } else {
-                    DYOrigRestorePreviousSource(ctx);
-                }
-            }
-        });
+    ctx.pollTick += 1;
+    BOOL tickAdvancing = NO;
+    if (ctx.prevPollTime >= 0 && wall - ctx.prevPollWall > 0.15) {
+        double delta = nowT - ctx.prevPollTime;
+        // 排除 seek 造成的一次性大跳变，只认两次采样之间持续播放走出的时间
+        if (delta > 0.04 && delta < 5.0) tickAdvancing = YES;
     }
+    if (ctx.pollBaselineTime < 0 || (ctx.prevPollTime >= 0 && fabs(nowT - ctx.prevPollTime) > 2.0)) {
+        ctx.pollBaselineTime = nowT;
+    }
+    double baseDelta = nowT - ctx.pollBaselineTime;
+    BOOL overallAdvanced = (baseDelta > 0.30 && baseDelta < 5.0);
+    ctx.prevPollTime = nowT;
+    ctx.prevPollWall = wall;
+
+    // 视频真正开始走动后 1~2 个采样周期（约 0.7~1.05s）即确认，不再固定干等 2.5s/5s
+    BOOL progressing = tickAdvancing || overallAdvanced;
+    BOOL confirmed = (ctx.pollTick >= 2) && progressing && (urlMatched || sizeOK);
+    if (confirmed) {
+        ctx.finished = YES;
+        if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
+        if (w <= 0 || h <= 0) DYOrigContextReadSize(ctx, &w, &h, YES);
+        if (w > 0 && h > 0) {
+            DYOrigShowCapsule([NSString stringWithFormat:@"当前播放：%ld × %ld", (long)w, (long)h], 3.2);
+        } else {
+            DYOrigShowCapsule(@"当前正在播放原画", 2.8);
+        }
+        return;
+    }
+
+    if (elapsed >= maxWait) {
+        if (groupIdx + 1 < ctx.groups.count) {
+            DYOrigSubmitGroup(ctx, groupIdx + 1);
+        } else {
+            DYOrigRestorePreviousSource(ctx);
+        }
+        return;
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DYOrigRunGroupPollTick(ctx, groupIdx);
+    });
+}
+
+static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
+    ctx.groupSubmitWall = [[NSDate date] timeIntervalSince1970];
+    ctx.pollTick = 0;
+    ctx.prevPollTime = -1;
+    ctx.prevPollWall = 0;
+    ctx.pollBaselineTime = -1;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DYOrigRunGroupPollTick(ctx, groupIdx);
+    });
 }
 
 static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups, NSString *failureReason, BOOL isParseSwitch) {
@@ -1082,23 +1163,7 @@ static void DYOrigPlayAweme(id aweme) {
     NSString *currentURL = DYOrigEngineCurrentURL(ttEngine, uniPlayer);
     NSArray<NSDictionary *> *groups = DYOrigBuildOriginalCandidates(videoModel, currentURL, NO);
     if (groups.count == 0) {
-        NSArray<NSDictionary *> *allGroups = DYOrigBuildOriginalCandidates(videoModel, currentURL, YES);
-        BOOL alreadySame = NO;
-        for (NSDictionary *g in allGroups) {
-            if (DYOrigGroupMatchesCurrentURL(g[@"urls"], currentURL)) { alreadySame = YES; break; }
-        }
-        if (alreadySame) {
-            NSInteger w = 0, h = 0;
-            DYOrigSwitchContext *tmp = [DYOrigSwitchContext new];
-            tmp.videoModel = videoModel;
-            tmp.ttEngine = ttEngine;
-            tmp.uniPlayer = uniPlayer;
-            if (DYOrigContextReadSize(tmp, &w, &h, YES)) {
-                DYOrigShowCapsule([NSString stringWithFormat:@"当前播放：%ld × %ld", (long)w, (long)h], 2.8);
-                return;
-            }
-        }
-        DY778Toast(@"当前作品没有可直接切换的原画源");
+        DY778Toast(@"当前已在播放本地最高码率，可试试「原画解析接口播放」");
         return;
     }
 
