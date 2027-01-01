@@ -1,0 +1,98 @@
+name: Build DYPublishInfo
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Install Theos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export THEOS="$GITHUB_WORKSPACE/theos"
+
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Install iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone https://github.com/theos/sdks.git /tmp/sdks
+
+          mkdir -p "$THEOS/sdks"
+
+          SDK_COUNT=$(find /tmp/sdks -maxdepth 1 -type d -name 'iPhoneOS*.sdk' | wc -l | tr -d ' ')
+
+          if [ "$SDK_COUNT" -eq 0 ]; then
+            echo "ERROR: No iPhoneOS SDK found!"
+            exit 1
+          fi
+
+          find /tmp/sdks -maxdepth 1 -type d -name 'iPhoneOS*.sdk' \
+            -exec cp -R {} "$THEOS/sdks/" \;
+
+          ls -la "$THEOS/sdks"
+
+      - name: Install ldid
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          brew install ldid
+
+          command -v ldid
+          ldid -h || true
+
+      - name: Build dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make clean
+
+          rm -rf output
+          mkdir -p output
+
+          make
+
+          DYLIB=$(find .theos -type f -name 'DYPublishInfo.dylib' -print -quit)
+
+          if [ -z "$DYLIB" ]; then
+            echo "ERROR: DYPublishInfo.dylib not found!"
+            exit 1
+          fi
+
+          cp "$DYLIB" output/DYPublishInfo.dylib
+
+          test -s output/DYPublishInfo.dylib
+
+          file output/DYPublishInfo.dylib
+
+      - name: Publish dylib to Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="build-${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" output/DYPublishInfo.dylib --clobber
+          else
+            gh release create "$TAG" output/DYPublishInfo.dylib \
+              --title "DYPublishInfo $TAG" \
+              --notes "Auto build ${{ github.run_number }}"
+          fi
