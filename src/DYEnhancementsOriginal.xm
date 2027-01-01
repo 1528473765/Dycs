@@ -1,16 +1,16 @@
-// 原画播放：长按面板注入「原画播放」(691) 与「原画解析接口播放」(692)。
-// 691 完全替换为抖音优化（SJJ）的原生换源方案与同款顶部胶囊：
+// 原画播放：长按面板注入「原画播放」(691)，换源链路与胶囊效果完全对齐抖音优化（SJJ）。
 // 1. 候选提取：bitrateModels_origin / bitrateRawData / manualBitrateModels / bitrateModels 等码率字段 + alternative_urls，
-//    黑名单过滤 m3u8/mpd/图片等地址，4K 像素上限；无可用原画档位时用官方 original_play 兜底
-//    （https://www.douyin.com/aweme/v1/play/?video_id=<uri>&ratio=default&line=0）。
-// 2. 换源（与抖音优化非代理分支 0x2f9224 完全一致，作用在画面绑定 engine 上，不动 player.source / 不 stop）：
-//    开启 isEnablePlayCallbackHitCacheSize、cacheMaxSeconds 1..23 调为 24、关闭 medialoaderEnable（防 MDL 切回默认码率）、
-//    setOsplayerItem:nil -> ls_setDirectURLs:key:videoId:（UUID 新 key）-> 0x300340 恢复序列：
-//    setHasShownFirstFrame:NO -> setStartTime: -> setPlaybackSpeed:（rate>0）-> prepareToPlay -> play。
-// 3. 确认（对齐抖音优化 0x300b0c 播放观察回调）：换源后校验播放推进/源已切换，读取真实 videoWidth/videoHeight
-//    （1..16384）并立即弹「当前播放：%ld × %ld」，不比较 URL 字符串相等、不死卡进度增量。
-// 4. 胶囊按抖音优化原图精确还原：48pt 高半透明深灰毛玻璃无描边胶囊；40pt 外径蓝环（线宽 2.67、蓝 61,147,246）、
-//    32pt 压暗圆形头像、环中央 4pt 粗蓝勾（顶点 10,20.3 / 17.3,27 / 29.2,14.7）；14.5 Semibold 白字，准备态显示「正在准备原画」。
+//    黑名单过滤 m3u8/mpd/图片等地址，4K 像素上限；无可用原画档位时用官方 original_play 兜底（ratio=origin）。
+// 2. 播放器绑定：按原版 usesProxy / engine 规则——player 为 BDSimProxyPlayer 时走 BDS setSource: 分支（0x2ff804）；
+//    非代理时解包 ALMVideoPlayerWrapper 取 .player 得到 TTVideoEngine（0x2f5bac），只对画面绑定的 engine 调 ls_setDirectURLs。
+// 3. 非代理换源（0x2ffce4 + 0x2f9224 + 0x300340）：
+//    开 isEnablePlayCallbackHitCacheSize、cacheMaxSeconds 1..23 调 24、ls_isStarted 时开启 medialoaderEnable:YES（原版开启而非关闭）、
+//    setOsplayerItem:nil -> ls_setDirectURLs:key:videoId:（≤4 条去重 URL）-> engine 上执行
+//    setHasShownFirstFrame:NO -> setStartTime: -> setPlaybackSpeed: -> prepareToPlay -> play。
+// 4. 确认与回滚：严格校验播放源/URL/宽高变化且播放推进后才弹「当前播放：%ld × %ld」，失败按原版恢复
+//    setPlaySource: / setOsplayerItem: / setInitialUrlBeforeMdlProxy: / setCurrentResolution: 并恢复原参数。
+// 5. 胶囊：48pt 毛玻璃深灰胶囊 + 40pt 蓝环 + 32pt 抖音用户头像 + 环中央蓝勾；头像优先取屏幕作者头像视图的 UIImage，
+//    兜底多键提取 avatarThumb URL 并自动升级 HTTPS、多 CDN 域名重试。
 
 #import "DYEnhancementsInternal.h"
 #import "DYEnhancements.h"
@@ -240,39 +240,66 @@ static void DYOrigLayoutCapsule(void) {
     gDYOrigCapsuleLabel.frame = CGRectMake(labelX, 0, labelW, height);
 }
 
+static void DYOrigStartAvatarDownload(NSString *urlString, NSString *cacheKey, NSUInteger attempt) {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:12.0];
+    [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"https://www.douyin.com/" forHTTPHeaderField:@"Referer"];
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (id)resp : nil;
+        BOOL ok = (!err && data.length > 0 && data.length <= 4 * 1024 * 1024 && (!http || (http.statusCode >= 200 && http.statusCode < 300)));
+        if (ok) {
+            UIImage *img = [UIImage imageWithData:data];
+            if (img) {
+                [DYOrigAvatarCache() setObject:img forKey:cacheKey];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (gDYOrigCapsuleAvatar && [gDYOrigCapsuleAvatarURL isEqualToString:cacheKey]) {
+                        gDYOrigCapsuleAvatar.image = img;
+                        gDYOrigCapsuleAvatar.tag = 777;
+                    }
+                });
+                return;
+            }
+        }
+        // 抖音头像 CDN 多域名兜底：p3 / p26 / p3-pc 依次重试，避免单一域名 403/超时导致只显示灰色占位
+        if (attempt < 2) {
+            NSArray<NSString *> *hosts = @[@"p3.douyinpic.com", @"p26.douyinpic.com", @"p3-pc.douyinpic.com"];
+            NSString *curHost = url.host.lowercaseString ?: @"";
+            if ([hosts containsObject:curHost] || [curHost containsString:@"douyinpic"]) {
+                NSString *nextHost = hosts[attempt];
+                if (![nextHost isEqualToString:curHost]) {
+                    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+                    comp.scheme = @"https";
+                    comp.host = nextHost;
+                    if (comp.URL) {
+                        DYOrigStartAvatarDownload(comp.URL.absoluteString, cacheKey, attempt + 1);
+                    }
+                }
+            }
+        }
+    }];
+    [task resume];
+}
+
 static void DYOrigLoadCapsuleAvatar(NSString *avatarURL) {
     if (![avatarURL isKindOfClass:NSString.class] || avatarURL.length == 0) return;
-    if ([gDYOrigCapsuleAvatarURL isEqualToString:avatarURL] && gDYOrigCapsuleAvatar.image != nil &&
-        gDYOrigCapsuleAvatar.tag == 777) {
+    NSString *cleanURL = avatarURL;
+    if ([cleanURL.lowercaseString hasPrefix:@"http://"]) {
+        cleanURL = [@"https://" stringByAppendingString:[cleanURL substringFromIndex:7]];
+    }
+    if ([gDYOrigCapsuleAvatarURL isEqualToString:cleanURL] && gDYOrigCapsuleAvatar.tag == 777 &&
+        gDYOrigCapsuleAvatar.image != nil) {
         return;
     }
-    gDYOrigCapsuleAvatarURL = [avatarURL copy];
-    UIImage *cached = [DYOrigAvatarCache() objectForKey:avatarURL];
+    gDYOrigCapsuleAvatarURL = [cleanURL copy];
+    UIImage *cached = [DYOrigAvatarCache() objectForKey:cleanURL];
     if (cached) {
         gDYOrigCapsuleAvatar.image = cached;
         gDYOrigCapsuleAvatar.tag = 777;
         return;
     }
-    NSURL *url = [NSURL URLWithString:avatarURL];
-    if (!url) return;
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:12.0];
-    [req setValue:@"https://www.douyin.com/" forHTTPHeaderField:@"Referer"];
-    [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
-    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (id)resp : nil;
-        if (err || (http && (http.statusCode < 200 || http.statusCode >= 300))) return;
-        if (data.length == 0 || data.length > 4 * 1024 * 1024) return;
-        UIImage *img = [UIImage imageWithData:data];
-        if (!img) return;
-        [DYOrigAvatarCache() setObject:img forKey:avatarURL];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (gDYOrigCapsuleAvatar && [gDYOrigCapsuleAvatarURL isEqualToString:avatarURL]) {
-                gDYOrigCapsuleAvatar.image = img;
-                gDYOrigCapsuleAvatar.tag = 777;
-            }
-        });
-    }];
-    [task resume];
+    DYOrigStartAvatarDownload(cleanURL, cleanURL, 0);
 }
 
 static void DYOrigEnsureCapsuleViews(void) {
@@ -370,7 +397,7 @@ static void DYOrigEnsureCapsuleViews(void) {
 }
 
 // holdSeconds <= 0 表示准备中状态（不自动消失，等切源结果更新）；> 0 为展示指定秒数后淡出
-static void DYOrigShowCapsuleWithAvatar(NSString *rawText, NSTimeInterval holdSeconds, NSString *avatarURL) {
+static void DYOrigShowCapsuleWithAvatarImage(NSString *rawText, NSTimeInterval holdSeconds, NSString *avatarURL, UIImage *avatarImage) {
     NSString *cleaned = DYOrigCleanCapsuleText(rawText);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (cleaned.length == 0) return;
@@ -409,7 +436,13 @@ static void DYOrigShowCapsuleWithAvatar(NSString *rawText, NSTimeInterval holdSe
             } completion:nil];
         }
 
-        if (avatarURL.length) DYOrigLoadCapsuleAvatar(avatarURL);
+        if (avatarImage) {
+            gDYOrigCapsuleAvatarURL = nil;
+            gDYOrigCapsuleAvatar.image = avatarImage;
+            gDYOrigCapsuleAvatar.tag = 777;
+        } else if (avatarURL.length) {
+            DYOrigLoadCapsuleAvatar(avatarURL);
+        }
 
         // holdSeconds <= 0（准备中）也加 26 秒硬超时兜底，杜绝任何异常下永久卡在「正在准备原画」
         NSTimeInterval effectiveHold = holdSeconds > 0 ? holdSeconds : 26.0;
@@ -428,6 +461,10 @@ static void DYOrigShowCapsuleWithAvatar(NSString *rawText, NSTimeInterval holdSe
     });
 }
 
+static void DYOrigShowCapsuleWithAvatar(NSString *rawText, NSTimeInterval holdSeconds, NSString *avatarURL) {
+    DYOrigShowCapsuleWithAvatarImage(rawText, holdSeconds, avatarURL, nil);
+}
+
 static void DYOrigShowCapsule(NSString *rawText, NSTimeInterval holdSeconds) {
     DYOrigShowCapsuleWithAvatar(rawText, holdSeconds, nil);
 }
@@ -440,28 +477,115 @@ static NSTimeInterval DYOrigCapsuleHoldForText(NSString *cleanedText, double bas
     return baseSeconds + MAX(0.0, extra);
 }
 
+static NSString *DYOrigNormalizedAvatarURL(id raw) {
+    NSString *s = nil;
+    if ([raw isKindOfClass:NSString.class]) s = raw;
+    else if ([raw isKindOfClass:NSURL.class]) s = [(NSURL *)raw absoluteString];
+    if (![s isKindOfClass:NSString.class]) return nil;
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([s.lowercaseString hasPrefix:@"http://"]) s = [@"https://" stringByAppendingString:[s substringFromIndex:7]];
+    if (![s.lowercaseString hasPrefix:@"https://"]) return nil;
+    return s;
+}
+
 static NSString *DYOrigAvatarURLForAweme(id aweme) {
-    id author = DYOrigProp(aweme, @"author");
-    if (!author || author == NSNull.null) author = DYOrigKVC(aweme, @"author");
-    for (NSString *field in @[@"avatarThumb", @"avatarMedium", @"avatarLarge"]) {
-        id thumb = DYOrigProp(author, field);
-        if (!thumb || thumb == NSNull.null) continue;
-        NSArray *urls = DYOrigProp(thumb, @"urlList");
-        if (![urls isKindOfClass:NSArray.class]) urls = DYOrigKVC(thumb, @"urlList");
-        if ([urls isKindOfClass:NSArray.class]) {
-            for (id u in urls) {
-                if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"]) {
-                    return (NSString *)u;
+    for (NSString *authorKey in @[@"author", @"authorInfo"]) {
+        id author = DYOrigKVC(aweme, authorKey);
+        if (!author || author == NSNull.null) author = DYOrigProp(aweme, authorKey);
+        if (!author || author == NSNull.null) continue;
+        for (NSString *field in @[@"avatarThumb", @"avatarMedium", @"avatarLarge", @"avatarLarger"]) {
+            id thumb = DYOrigKVC(author, field);
+            if (!thumb || thumb == NSNull.null) thumb = DYOrigProp(author, field);
+            if (!thumb || thumb == NSNull.null) continue;
+            for (NSString *urlKey in @[@"urlList", @"URLList", @"url_list", @"urls"]) {
+                id urls = DYOrigKVC(thumb, urlKey);
+                if (!urls || urls == NSNull.null) urls = DYOrigProp(thumb, urlKey);
+                if ([urls isKindOfClass:NSArray.class]) {
+                    for (id u in (NSArray *)urls) {
+                        NSString *s = DYOrigNormalizedAvatarURL(u);
+                        if (s.length) return s;
+                    }
+                } else {
+                    NSString *s = DYOrigNormalizedAvatarURL(urls);
+                    if (s.length) return s;
                 }
             }
-        }
-        NSString *uri = DY778Identifier(DYOrigProp(thumb, @"uri"));
-        if (uri.length > 6) {
-            NSString *esc = [uri stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
-            return [NSString stringWithFormat:@"https://p3-pc.douyinpic.com/aweme/100x100/%@.jpeg", esc ?: uri];
+            NSString *uri = DY778Identifier(DYOrigKVC(thumb, @"uri"));
+            if (!uri.length) uri = DY778Identifier(DYOrigProp(thumb, @"uri"));
+            if (uri.length > 6) {
+                NSString *esc = [uri stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+                return [NSString stringWithFormat:@"https://p3.douyinpic.com/aweme/100x100/%@.jpeg", esc ?: uri];
+            }
         }
     }
     return nil;
+}
+
+static void DYOrigCollectScreenAvatars(UIView *view, NSMutableArray *out, NSMutableSet *visited, NSUInteger depth) {
+    if (!view || depth > 18 || visited.count > 2200) return;
+    NSValue *key = [NSValue valueWithNonretainedObject:view];
+    if ([visited containsObject:key]) return;
+    [visited addObject:key];
+    @try {
+        if (!view.hidden && view.alpha > 0.1 && view.window != nil) {
+            if ([view isKindOfClass:UIImageView.class]) {
+                UIImageView *iv = (UIImageView *)view;
+                if (gDYOrigCapsuleHost && (iv == gDYOrigCapsuleAvatar || [iv isDescendantOfView:gDYOrigCapsuleHost])) return;
+                UIImage *img = iv.image;
+                CGSize sz = img.size;
+                BOOL isSymbol = img.isSymbolImage;
+                NSString *cls = NSStringFromClass([iv class]).lowercaseString;
+                NSString *supCls = iv.superview ? NSStringFromClass([iv.superview class]).lowercaseString : @"";
+                NSString *sup2Cls = (iv.superview && iv.superview.superview) ? NSStringFromClass([iv.superview.superview class]).lowercaseString : @"";
+                BOOL avatarLike = [cls containsString:@"avatar"] || [supCls containsString:@"avatar"] || [sup2Cls containsString:@"avatar"];
+                if (img && !isSymbol && avatarLike && sz.width >= 24 && sz.height >= 24 &&
+                    sz.width <= 1024 && sz.height <= 1024 && (sz.width / sz.height) >= 0.82 && (sz.width / sz.height) <= 1.22) {
+                    NSInteger score = 10;
+                    if ([cls containsString:@"avatar"]) score += 6;
+                    if ([supCls containsString:@"avatar"]) score += 4;
+                    if ([supCls containsString:@"cell"] || [sup2Cls containsString:@"cell"]) score += 5;
+                    if (sz.width >= 60) score += 4;
+                    [out addObject:@[@(score), img]];
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+    for (UIView *sub in view.subviews) {
+        if (sub && sub != gDYOrigCapsuleHost) DYOrigCollectScreenAvatars(sub, out, visited, depth + 1);
+    }
+}
+
+static UIImage *DYOrigScreenAvatarImage(void) {
+    @try {
+        NSMutableArray *cands = [NSMutableArray array];
+        NSMutableSet *visited = [NSMutableSet set];
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.hidden || w.alpha < 0.01) continue;
+                DYOrigCollectScreenAvatars(w, cands, visited, 0);
+            }
+        }
+        if (cands.count == 0) {
+            for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                if (w.hidden || w.alpha < 0.01) continue;
+                DYOrigCollectScreenAvatars(w, cands, visited, 0);
+            }
+        }
+        if (cands.count == 0) return nil;
+        [cands sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+            NSInteger a = [obj1[0] integerValue], b = [obj2[0] integerValue];
+            if (a == b) return NSOrderedSame;
+            return a > b ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        UIImage *best = cands.firstObject[1];
+        return [best isKindOfClass:UIImage.class] ? best : nil;
+    } @catch (NSException *exception) {
+        (void)exception;
+        return nil;
+    }
 }
 
 #pragma mark - 原画候选提取（字段与抖音优化 0x2fc86c / 0x501b5c 一致）
@@ -644,7 +768,7 @@ static NSArray *DYOrigNormalizedBitrateItems(id raw) {
     return @[];
 }
 
-// 抖音优化 original_play 兜底（0x4f2ffc）：用合法 uri 拼 ratio=default 官方播放地址
+// 官方 original_play 兜底：用合法 uri 拼 ratio=origin 原画播放地址（ratio=default 是默认清晰度而非原画）
 static NSString *DYOrigBuildOriginalPlayURL(NSString *uri) {
     if (![uri isKindOfClass:NSString.class] || uri.length == 0) return nil;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"];
@@ -653,7 +777,7 @@ static NSString *DYOrigBuildOriginalPlayURL(NSString *uri) {
     NSURLComponents *comp = [NSURLComponents componentsWithString:@"https://www.douyin.com/aweme/v1/play/"];
     comp.queryItems = @[
         [NSURLQueryItem queryItemWithName:@"video_id" value:uri],
-        [NSURLQueryItem queryItemWithName:@"ratio" value:@"default"],
+        [NSURLQueryItem queryItemWithName:@"ratio" value:@"origin"],
         [NSURLQueryItem queryItemWithName:@"line" value:@"0"]
     ];
     return comp.URL.absoluteString;
@@ -1105,18 +1229,149 @@ static BOOL DYOrigContextReadSize(id player, id engine, id videoModel, NSInteger
     return rw > 1 && rh > 1;
 }
 
+// 抖音优化 0x2fabe4 / 0x2f5bac：解包 ALMVideoPlayerWrapper（最多 3 层 .player）
+static id DYOrigUnwrapALMPlayer(id obj) {
+    Class wrapperCls = NSClassFromString(@"ALMVideoPlayerWrapper");
+    id cur = obj;
+    for (int i = 0; i < 3; i++) {
+        if (!cur) break;
+        BOOL isWrap = (wrapperCls && [cur isKindOfClass:wrapperCls]) ||
+                      [NSStringFromClass([cur class]) isEqualToString:@"ALMVideoPlayerWrapper"];
+        if (!isWrap) break;
+        id next = DYOrigCallObject(cur, @"player");
+        if (!next || next == cur || next == (id)kCFNull) break;
+        cur = next;
+    }
+    return cur;
+}
+
+static BOOL DYOrigCanDirectURLs(id engine) {
+    if (!engine) return NO;
+    return [engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:videoId:")] ||
+           [engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:")];
+}
+
+static BOOL DYOrigIsBDSProxyClass(id obj) {
+    if (!obj) return NO;
+    Class bdsCls = NSClassFromString(@"BDSimProxyPlayer");
+    if (bdsCls && [obj isKindOfClass:bdsCls]) return YES;
+    return [NSStringFromClass([obj class]) isEqualToString:@"BDSimProxyPlayer"];
+}
+
+// 解析与当前画面绑定的内部 player、TTVideoEngine 与 BDSimProxyPlayer（对齐抖音优化 0x2f5574 / 0x2f5bac）
+static void DYOrigResolveBoundPlaybackObjects(id aweme, id playerHint, id *innerPlayerOut, id *engineOut, id *bdsPlayerOut) {
+    NSArray<id> *roots = DYOrigFindCandidateRoots(aweme);
+    NSArray *ttEngines = nil, *bdsPlayers = nil;
+    DYOrigExploreGraph(roots, &ttEngines, &bdsPlayers, nil);
+    NSString *awemeID = DYOrigAwemeID(aweme);
+
+    NSMutableArray<id> *seeds = [NSMutableArray array];
+    for (id r in roots) {
+        if (!r) continue;
+        for (id obj in @[r, DYOrigCallObject(r, @"player") ?: NSNull.null, DYOrigCallObject(r, @"playerController") ?: NSNull.null]) {
+            if (obj != NSNull.null && ![seeds containsObject:obj]) [seeds addObject:obj];
+        }
+        id pc = DYOrigCallObject(r, @"playerController");
+        id pcPlayer = DYOrigCallObject(pc, @"player");
+        if (pcPlayer && ![seeds containsObject:pcPlayer]) [seeds addObject:pcPlayer];
+    }
+    if (playerHint && ![seeds containsObject:playerHint]) [seeds addObject:playerHint];
+    for (id p in bdsPlayers) {
+        if (p && ![seeds containsObject:p]) [seeds addObject:p];
+    }
+
+    id bestEngine = nil, bestInner = nil;
+    NSInteger bestScore = -1;
+    for (id seed in seeds) {
+        if (!seed || seed == NSNull.null) continue;
+        id u = DYOrigUnwrapALMPlayer(seed);
+        // 原版 0x2f5bac：解包后取 .player，且必须是 TTVideoEngine
+        id eDirect = DYOrigCallObject(u, @"player");
+        NSArray *pairs = @[
+            @[@"1", DYOrigIsEngineLike(eDirect) ? eDirect : NSNull.null, u ?: seed],
+            @[@"2", DYOrigIsEngineLike(DYOrigCallObject(seed, @"engine")) ? DYOrigCallObject(seed, @"engine") : NSNull.null, u ?: seed],
+            @[@"3", DYOrigIsEngineLike(u) ? u : NSNull.null, u ?: seed]
+        ];
+        for (NSArray *p in pairs) {
+            NSInteger chainBonus = [p[0] integerValue] == 1 ? 40 : ([p[0] integerValue] == 2 ? 20 : 25);
+            id eng = p[1] == NSNull.null ? nil : p[1];
+            if (!eng || !DYOrigCanDirectURLs(eng)) continue;
+            id inner = p[2];
+            NSInteger s = chainBonus;
+            Class ttCls = NSClassFromString(@"TTVideoEngine");
+            if (ttCls && [eng isKindOfClass:ttCls]) s += 12;
+            if (DYOrigBoolCall(eng, @"ls_isStarted")) s += 10;
+            if (DYOrigCallObject(eng, @"playSource")) s += 6;
+            if (DYOrigBoolCall(inner, @"isPlaying") || DYOrigBoolCall(inner, @"playing")) s += 8;
+            if (!DYOrigBoolCall(inner, @"isPaused")) s += 3;
+            NSString *cid = DYOrigContainerAwemeID(inner);
+            if (!cid.length) cid = DYOrigContainerAwemeID(seed);
+            if (cid.length && awemeID.length && [cid isEqualToString:awemeID]) s += 30;
+            if ([seeds indexOfObject:seed] < 3) s += 10;
+            if (s > bestScore) { bestScore = s; bestEngine = eng; bestInner = inner; }
+        }
+    }
+
+    if (!bestEngine && ttEngines.count > 0) {
+        id fallback = DYOrigBestTTEngine(ttEngines);
+        if (DYOrigCanDirectURLs(fallback)) {
+            bestEngine = fallback;
+            bestInner = playerHint ?: roots.firstObject;
+        }
+    }
+
+    // BDS 代理 player：优先与当前作品匹配且在播的 BDSimProxyPlayer
+    id bestBDS = nil;
+    NSInteger bestBDSScore = -1;
+    NSMutableArray *bdsCands = [NSMutableArray array];
+    for (id seed in seeds) {
+        id cur = seed;
+        for (int i = 0; i < 4 && cur; i++) {
+            if (DYOrigIsBDSProxyClass(cur) && ![bdsCands containsObject:cur]) [bdsCands addObject:cur];
+            id next = DYOrigCallObject(cur, @"player");
+            if (!next || next == cur) break;
+            cur = next;
+        }
+    }
+    for (id b in bdsPlayers) {
+        if (DYOrigIsBDSProxyClass(b) && ![bdsCands containsObject:b]) [bdsCands addObject:b];
+    }
+    for (id b in bdsCands) {
+        NSInteger s = 0;
+        NSString *cid = DYOrigContainerAwemeID(b);
+        if (cid.length && awemeID.length && [cid isEqualToString:awemeID]) s += 30;
+        if (DYOrigBoolCall(b, @"isPlaying") || DYOrigBoolCall(b, @"playing")) s += 12;
+        if (!DYOrigBoolCall(b, @"isPaused")) s += 5;
+        if (DYOrigCallObject(b, @"source") || DYOrigCallObject(b, @"playSource")) s += 5;
+        if ([b isEqual:bestInner]) s += 25;
+        if (s > bestBDSScore) { bestBDSScore = s; bestBDS = b; }
+    }
+
+    if (innerPlayerOut) *innerPlayerOut = bestInner ?: bestBDS ?: playerHint;
+    if (engineOut) *engineOut = bestEngine;
+    if (bdsPlayerOut) *bdsPlayerOut = bestBDS;
+}
+
 #pragma mark - 换源会话（抖音优化 SJJFeedOriginalPlaybackSession 对应实现）
 
 @interface DYOrigSwitchContext : NSObject
 @property (nonatomic, strong) id videoModel;
-@property (nonatomic, strong) id playerObj;     // 上层播放器，仅用于读进度/倍速/尺寸，不再 setSource: 或 stop
+@property (nonatomic, strong) id playerObj;     // 内部视频播放器（读进度/倍速/isPlaying），非外层 VC
 @property (nonatomic, strong) id ttEngine;      // 与画面播放器绑定的 TTVideoEngine（ls_setDirectURLs 作用对象）
+@property (nonatomic, strong) id bdsPlayer;     // BDSimProxyPlayer（usesProxy 时的换源对象）
+@property (nonatomic, strong) id prevBdsSource;
+@property (nonatomic, strong) id submitBdsSourceBefore;
 @property (nonatomic, strong) id prevEnginePlaySource;
+@property (nonatomic, strong) id beforeSubmitPlaySource;
+@property (nonatomic, strong) id prevOsplayerItem;
+@property (nonatomic, strong) id prevPlayerSource;
 @property (nonatomic, strong) id submitEnginePlaySource;
 @property (nonatomic, strong) NSString *prevInitialURL;
+@property (nonatomic) NSUInteger prevResolution;
 @property (nonatomic, copy) NSArray<NSDictionary *> *groups;
 @property (nonatomic, copy) NSString *awemeID;
 @property (nonatomic, copy) NSString *avatarURL;
+@property (nonatomic, strong) UIImage *avatarImage;
 @property (nonatomic, copy) NSString *activeURLKey;
 @property (nonatomic, copy) NSArray<NSString *> *activeURLs;
 @property (nonatomic, copy) NSString *videoId;
@@ -1124,7 +1379,7 @@ static BOOL DYOrigContextReadSize(id player, id engine, id videoModel, NSInteger
 @property (nonatomic) double resumeTime;
 @property (nonatomic) double playbackRate;
 @property (nonatomic) BOOL wantsPlayback;
-@property (nonatomic) BOOL isParseSwitch;
+@property (nonatomic) BOOL usesProxy;
 @property (nonatomic) BOOL changedMediaLoader;
 @property (nonatomic) BOOL enabledHitCallback;
 @property (nonatomic) BOOL changedCacheSeconds;
@@ -1144,39 +1399,12 @@ static BOOL DYOrigContextReadSize(id player, id engine, id videoModel, NSInteger
 
 static DYOrigSwitchContext *gDYOrigActiveCtx = nil;
 
-static NSString *DYOrigSafariUA(void) {
-    NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
-    NSString *os = [NSString stringWithFormat:@"%ld_%ld", (long)version.majorVersion, (long)version.minorVersion];
-    return [NSString stringWithFormat:@"Mozilla/5.0 (iPhone; CPU iPhone OS %@ like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%ld.0 Mobile/15E148 Safari/604.1", os, (long)version.majorVersion];
-}
-
-// 解析接口 CDN 直链需要浏览器 UA 与 Referer（本地原画官方流保持原生请求头，与抖音优化一致）
-static void DYOrigApplyParseHeaders(id player, id ttEngine) {
-    NSString *ua = DYOrigSafariUA();
-    NSDictionary *headers = @{ @"User-Agent": ua, @"Referer": @"https://www.douyin.com/", @"Accept": @"*/*" };
-    SEL setInfo = NSSelectorFromString(@"setCustomHeaderInfo:");
-    if (player && [player respondsToSelector:setInfo]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(player, setInfo, headers);
-    }
-    NSMutableArray *engines = [NSMutableArray array];
-    if (ttEngine) [engines addObject:ttEngine];
-    id pEngine = DYOrigCallObject(player, @"engine");
-    if (pEngine && ![engines containsObject:pEngine]) [engines addObject:pEngine];
-    SEL setHeaderKV = NSSelectorFromString(@"setCustomHeaderValue:forKey:");
-    for (id e in engines) {
-        if ([e respondsToSelector:setHeaderKV]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, ua, @"User-Agent");
-            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, @"https://www.douyin.com/", @"Referer");
-            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, @"*/*", @"Accept");
-        }
-    }
-}
-
 static void DYOrigSetHasShownFirstFrame(id obj, BOOL value) {
     DYOrigCallVoidBool(obj, @"setHasShownFirstFrame:", value);
 }
 
-// 抖音优化 0x2ffce4：TTVideoEngine 换源前参数调优（关 medialoader 防切回默认清晰度、开回调命中缓存、cacheMaxSeconds 调为 24）
+// 抖音优化 0x2ffce4：TTVideoEngine 换源前参数调优
+// 原版：开启 isEnablePlayCallbackHitCacheSize、cacheMaxSeconds 1..23 调为 24，并在 ls_isStarted 且 medialoaderEnable 为 NO 时【开启 YES】
 static void DYOrigTuneEngineBeforeDirectURLs(DYOrigSwitchContext *ctx, id engine) {
     if (!engine) return;
     SEL getHit = NSSelectorFromString(@"isEnablePlayCallbackHitCacheSize");
@@ -1195,8 +1423,9 @@ static void DYOrigTuneEngineBeforeDirectURLs(DYOrigSwitchContext *ctx, id engine
             DYOrigCallVoidInteger(engine, @"setCacheMaxSeconds:", 24);
         }
     }
-    if (ctx.activeURLKey.length > 0 && DYOrigBoolCall(engine, @"medialoaderEnable")) {
-        DYOrigCallVoidBool(engine, @"setMedialoaderEnable:", NO);
+    if (DYOrigBoolCall(engine, @"ls_isStarted") && !DYOrigBoolCall(engine, @"medialoaderEnable") &&
+        [engine respondsToSelector:NSSelectorFromString(@"setMedialoaderEnable:")]) {
+        DYOrigCallVoidBool(engine, @"setMedialoaderEnable:", YES);
         ctx.changedMediaLoader = YES;
     }
 }
@@ -1229,16 +1458,83 @@ static void DYOrigExecuteEngineDirectURLs(DYOrigSwitchContext *ctx, NSArray<NSSt
     ctx.activeURLKey = playbackKey;
     ctx.activeURLs = urls;
 
-    // 抖音优化 0x2f922c -> 0x2f9234 -> 0x2f9244 -> 0x2f92ac
+    // 抖音优化 0x2ffce4 调优 -> setOsplayerItem:nil (0x2f9244) -> ls_setDirectURLs:key:videoId: (0x2f92ac)
     DYOrigTuneEngineBeforeDirectURLs(ctx, engine);
+    ctx.beforeSubmitPlaySource = DYOrigCallObject(engine, @"playSource");
     DYOrigCallVoidObj(engine, @"setOsplayerItem:", nil);
     if ([engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:videoId:")]) {
         DYOrigCallVoidObj3(engine, @"ls_setDirectURLs:key:videoId:", urls, playbackKey, (ctx.videoId.length ? ctx.videoId : playbackKey));
     } else if ([engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:")]) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(engine, NSSelectorFromString(@"ls_setDirectURLs:key:"), urls, playbackKey);
     }
-    // 注意：原版此路径不调用 setInitialUrlBeforeMdlProxy:，不干预引擎 URL 内部状态
+    // 原版 0x300340：换源后全部恢复消息发在 engine 上
     DYOrigResumeEngineAfterDirectURLs(ctx, engine, startTime, rate);
+}
+
+// 抖音优化代理分支 0x2ff804 + 0x2ff530：BDSimProxyPlayer 复制原 playSource 替换 URL、递增 generation 后 setSource: 并恢复播放
+static BOOL DYOrigSubmitViaBDSPlayer(DYOrigSwitchContext *ctx, NSArray<NSString *> *urls, double startTime, double rate) {
+    id bds = ctx.bdsPlayer;
+    if (!bds) return NO;
+    id prevSrc = ctx.prevBdsSource ?: DYOrigCallObject(bds, @"playSource");
+    if (!prevSrc) prevSrc = DYOrigCallObject(bds, @"source");
+    if (!prevSrc) return NO;
+    if (!ctx.prevBdsSource) ctx.prevBdsSource = prevSrc;
+    ctx.submitBdsSourceBefore = prevSrc;
+
+    id newSrc = nil;
+    @try {
+        if ([prevSrc respondsToSelector:@selector(copy)]) newSrc = [prevSrc copy];
+    } @catch (NSException *exception) {
+        (void)exception;
+        newSrc = nil;
+    }
+    if (!newSrc || newSrc == prevSrc) return NO;
+
+    NSArray *existingURLs = DYOrigCallObject(prevSrc, @"playURLs");
+    BOOL wantsNSURL = [existingURLs.firstObject isKindOfClass:NSURL.class];
+    NSMutableArray *mapped = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSString *u in urls) {
+        if (wantsNSURL) {
+            NSURL *nu = [NSURL URLWithString:u];
+            if (nu) [mapped addObject:nu];
+        } else {
+            [mapped addObject:u];
+        }
+    }
+    NSArray *urlArg = [mapped copy];
+    for (NSString *selName in @[@"setPlayURLs:", @"setUrls:", @"setUrlList:"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([newSrc respondsToSelector:sel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(newSrc, sel, urlArg);
+            break;
+        }
+    }
+    NSNumber *gen = DYOrigNumberValue(prevSrc, @"generation");
+    if (gen && [newSrc respondsToSelector:NSSelectorFromString(@"setGeneration:")]) {
+        DYOrigCallVoidInteger(newSrc, @"setGeneration:", gen.integerValue + 1);
+    }
+
+    if (rate <= 0.01 || !isfinite(rate)) rate = 1.0;
+    DYOrigCallVoid0(bds, @"stop");
+    DYOrigCallVoidBool(bds, @"setHasShownFirstFrame:", NO);
+    DYOrigCallVoidObj(bds, @"setSource:", newSrc);
+
+    if (startTime > 0.05 && isfinite(startTime)) {
+        id pc = DYOrigCallObject(bds, @"prepareConfig");
+        if (pc) {
+            DYOrigCallVoidDouble(pc, @"setStartPlayTime:", startTime);
+            DYOrigCallVoidBool(pc, @"setHasStartPlayTime:", YES);
+        }
+        if ([bds respondsToSelector:NSSelectorFromString(@"setStartPlayTime:")]) {
+            DYOrigCallVoidDouble(bds, @"setStartPlayTime:", startTime);
+        }
+    }
+    if (rate > 0.01) {
+        DYOrigCallVoidDouble(bds, @"setPlaybackRate:", rate);
+    }
+    DYOrigCallVoid0(bds, @"prepareToPlay");
+    if (ctx.wantsPlayback) DYOrigCallVoid0(bds, @"play");
+    return YES;
 }
 
 static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
@@ -1250,13 +1546,27 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
     ctx.prevCacheSeconds = 0;
 
     NSDictionary *g = ctx.groups[index];
-    NSArray<NSString *> *urls = g[@"urls"];
-    if (![urls isKindOfClass:NSArray.class] || urls.count == 0) {
+    NSArray<NSString *> *rawURLs = g[@"urls"];
+    if (![rawURLs isKindOfClass:NSArray.class] || rawURLs.count == 0) {
         if (index + 1 < ctx.groups.count) {
             DYOrigSubmitGroup(ctx, index + 1);
         } else {
             DYOrigRestorePreviousSource(ctx);
         }
+        return;
+    }
+    // 原版 session.urls 最多 4 条去重字符串
+    NSMutableArray<NSString *> *dedupURLs = [NSMutableArray array];
+    for (id u in rawURLs) {
+        if ([u isKindOfClass:NSString.class] && [(NSString *)u length] > 0 && ![dedupURLs containsObject:u]) {
+            [dedupURLs addObject:u];
+            if (dedupURLs.count >= 4) break;
+        }
+    }
+    NSArray<NSString *> *urls = [dedupURLs copy];
+    if (urls.count == 0) {
+        if (index + 1 < ctx.groups.count) DYOrigSubmitGroup(ctx, index + 1);
+        else DYOrigRestorePreviousSource(ctx);
         return;
     }
 
@@ -1274,19 +1584,34 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
         }
         double targetTime = ctx.resumeTime > 0.05 ? ctx.resumeTime : 0;
         double rate = ctx.playbackRate > 0.01 ? ctx.playbackRate : 1.0;
-        if (ctx.isParseSwitch) DYOrigApplyParseHeaders(ctx.playerObj, ctx.ttEngine);
 
-        ctx.submitEnginePlaySource = DYOrigCallObject(ctx.ttEngine, @"playSource");
-        ctx.prevEnginePlaySource = ctx.prevEnginePlaySource ?: ctx.submitEnginePlaySource;
+        if (ctx.ttEngine) {
+            ctx.submitEnginePlaySource = DYOrigCallObject(ctx.ttEngine, @"playSource");
+            ctx.prevEnginePlaySource = ctx.prevEnginePlaySource ?: ctx.submitEnginePlaySource;
+        }
         NSInteger sw = 0, sh = 0;
         if (DYOrigContextReadSize(ctx.playerObj, ctx.ttEngine, ctx.videoModel, 0, 0, &sw, &sh)) {
             ctx.submitW = sw;
             ctx.submitH = sh;
         }
 
-        // 抖音优化非代理分支只走 TTVideoEngine ls_setDirectURLs（不构造 BDSimPlayerSource、不 stop、不 setSource:）
-        DYOrigExecuteEngineDirectURLs(ctx, urls, ukey, targetTime, rate);
-        DYOrigScheduleGroupCheck(ctx, index);
+        BOOL submitted = NO;
+        if (ctx.usesProxy && ctx.bdsPlayer) {
+            submitted = DYOrigSubmitViaBDSPlayer(ctx, urls, targetTime, rate);
+        } else if (ctx.ttEngine) {
+            DYOrigExecuteEngineDirectURLs(ctx, urls, ukey, targetTime, rate);
+            submitted = YES;
+        } else if (ctx.bdsPlayer) {
+            submitted = DYOrigSubmitViaBDSPlayer(ctx, urls, targetTime, rate);
+        }
+
+        if (submitted) {
+            DYOrigScheduleGroupCheck(ctx, index);
+        } else if (index + 1 < ctx.groups.count) {
+            DYOrigSubmitGroup(ctx, index + 1);
+        } else {
+            DYOrigRestorePreviousSource(ctx);
+        }
     } @catch (NSException *exception) {
         (void)exception;
         if (index + 1 < ctx.groups.count) {
@@ -1342,31 +1667,40 @@ static void DYOrigRestorePreviousSource(DYOrigSwitchContext *ctx) {
         }
         if (currentT < 0) currentT = 0;
 
+        if (ctx.bdsPlayer && (ctx.usesProxy || !ctx.ttEngine) && ctx.prevBdsSource) {
+            DYOrigCallVoid0(ctx.bdsPlayer, @"stop");
+            DYOrigCallVoidObj(ctx.bdsPlayer, @"setSource:", ctx.prevBdsSource);
+            if (currentT > 0.05) DYOrigCallVoidDouble(ctx.bdsPlayer, @"setStartPlayTime:", currentT);
+            DYOrigCallVoidBool(ctx.bdsPlayer, @"setHasShownFirstFrame:", NO);
+            DYOrigCallVoid0(ctx.bdsPlayer, @"prepareToPlay");
+            if (ctx.wantsPlayback) DYOrigCallVoid0(ctx.bdsPlayer, @"play");
+        }
+
         if (ctx.ttEngine) {
-            if (ctx.changedMediaLoader) DYOrigCallVoidBool(ctx.ttEngine, @"setMedialoaderEnable:", YES);
+            // 原版只在换源前是 NO 时才改成 YES，恢复时还原回 NO
+            if (ctx.changedMediaLoader) DYOrigCallVoidBool(ctx.ttEngine, @"setMedialoaderEnable:", NO);
             if (ctx.enabledHitCallback) DYOrigCallVoidBool(ctx.ttEngine, @"setIsEnablePlayCallbackHitCacheSize:", NO);
             if (ctx.changedCacheSeconds) DYOrigCallVoidInteger(ctx.ttEngine, @"setCacheMaxSeconds:", ctx.prevCacheSeconds);
 
+            // 抖音优化 0x300498 非代理恢复四步：playSource / osplayerItem / initialUrlBeforeMdlProxy / currentResolution
             if (ctx.prevEnginePlaySource) {
                 DYOrigCallVoidObj(ctx.ttEngine, @"setPlaySource:", ctx.prevEnginePlaySource);
-            } else if (ctx.prevInitialURL.length) {
-                NSString *rk = [NSString stringWithFormat:@"restore-%@", [NSUUID UUID].UUIDString];
-                DYOrigCallVoidObj3(ctx.ttEngine, @"ls_setDirectURLs:key:videoId:", @[ctx.prevInitialURL], rk, ctx.videoId);
             }
-            DYOrigSetHasShownFirstFrame(ctx.ttEngine, NO);
-            DYOrigCallVoidDouble(ctx.ttEngine, @"setStartTime:", currentT);
-            if (ctx.playbackRate > 0.0) {
-                DYOrigCallVoidDouble(ctx.ttEngine, @"setPlaybackSpeed:", ctx.playbackRate);
+            DYOrigCallVoidObj(ctx.ttEngine, @"setOsplayerItem:", ctx.prevOsplayerItem);
+            if (ctx.prevInitialURL.length) {
+                DYOrigCallVoidObj(ctx.ttEngine, @"setInitialUrlBeforeMdlProxy:", ctx.prevInitialURL);
             }
-            DYOrigCallVoid0(ctx.ttEngine, @"prepareToPlay");
-            if (ctx.wantsPlayback) DYOrigCallVoid0(ctx.ttEngine, @"play");
+            if (ctx.prevResolution > 0 && [ctx.ttEngine respondsToSelector:NSSelectorFromString(@"setCurrentResolution:")]) {
+                DYOrigCallVoidInteger(ctx.ttEngine, @"setCurrentResolution:", (NSInteger)ctx.prevResolution);
+            }
+            DYOrigResumeEngineAfterDirectURLs(ctx, ctx.ttEngine, currentT, ctx.playbackRate);
         }
     } @catch (NSException *exception) {
         (void)exception;
     }
 
     NSString *msg = @"原画源加载失败，已切回原来的清晰度";
-    DYOrigShowCapsuleWithAvatar(msg, DYOrigCapsuleHoldForText(msg, 2.6), ctx.avatarURL);
+    DYOrigShowCapsuleWithAvatarImage(msg, DYOrigCapsuleHoldForText(msg, 2.6), ctx.avatarURL, ctx.avatarImage);
 }
 
 static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
@@ -1394,42 +1728,72 @@ static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx
         BOOL progressing = tickAdvancing || (baseDelta > 0.2 && baseDelta < 5.0);
 
         id engineNow = ctx.ttEngine;
-        NSString *nowURL = DY778Identifier(DYOrigCallObject(engineNow, @"currentPlayURL"));
-        if (nowURL.length == 0 || [nowURL containsString:@"127.0.0.1"] || [nowURL containsString:@"localhost"]) {
-            NSString *pu = DY778Identifier(DYOrigCallObject(engineNow, @"playUrl"));
-            if (pu.length && ![pu containsString:@"127.0.0.1"] && ![pu containsString:@"localhost"]) nowURL = pu;
+        // 收集所有实时 URL 来源（不单独依赖 initialUrlBeforeMdlProxy，因为它在换源后保持旧值）
+        NSMutableArray<NSString *> *nowURLs = [NSMutableArray array];
+        for (NSString *selName in @[@"currentPlayURL", @"playUrl", @"currPlayURL", @"initialUrlBeforeMdlProxy"]) {
+            NSString *u = DY778Identifier(DYOrigCallObject(engineNow, selName));
+            if (u.length) [nowURLs addObject:u];
         }
-        if (nowURL.length == 0) nowURL = DYOrigEngineCurrentURL(engineNow, ctx.playerObj);
-        BOOL urlMatched = DYOrigContextURLMatched(ctx.activeURLs ?: @[], nowURL);
+        for (NSString *selName in @[@"currPlayURL", @"currentPlayURL", @"playUrl"]) {
+            NSString *u = DY778Identifier(DYOrigCallObject(ctx.playerObj, selName));
+            if (u.length) [nowURLs addObject:u];
+        }
+        NSString *uFromBds = DY778Identifier(DYOrigCallObject(ctx.bdsPlayer, @"currPlayURL"));
+        if (uFromBds.length) [nowURLs addObject:uFromBds];
+
+        BOOL urlMatched = NO;
+        for (NSString *u in nowURLs) {
+            if (DYOrigContextURLMatched(ctx.activeURLs ?: @[], u)) { urlMatched = YES; break; }
+        }
 
         id curEngineSrc = DYOrigCallObject(engineNow, @"playSource");
-        BOOL playSourceChanged = (curEngineSrc && ctx.submitEnginePlaySource && curEngineSrc != ctx.submitEnginePlaySource);
+        BOOL playSourceChanged = (curEngineSrc && ctx.beforeSubmitPlaySource && curEngineSrc != ctx.beforeSubmitPlaySource);
+
+        id curBdsSrc = DYOrigCallObject(ctx.bdsPlayer, @"playSource");
+        if (!curBdsSrc) curBdsSrc = DYOrigCallObject(ctx.bdsPlayer, @"source");
+        if (curBdsSrc && ctx.submitBdsSourceBefore && curBdsSrc != ctx.submitBdsSourceBefore) {
+            playSourceChanged = YES;
+        }
+
         BOOL playSourceURLMatched = NO;
-        NSArray *psURLs = DYOrigCallObject(curEngineSrc, @"playURLs");
-        if (![psURLs isKindOfClass:NSArray.class]) psURLs = DYOrigCallObject(curEngineSrc, @"urlList");
-        if ([psURLs isKindOfClass:NSArray.class]) {
-            for (id u in psURLs) {
-                if ([u isKindOfClass:NSString.class] && DYOrigContextURLMatched(ctx.activeURLs ?: @[], (NSString *)u)) {
-                    playSourceURLMatched = YES;
-                    break;
+        NSArray *srcObjs = @[
+            curEngineSrc ?: NSNull.null,
+            curBdsSrc ?: NSNull.null
+        ];
+        for (id so in srcObjs) {
+            if (so == NSNull.null) continue;
+            NSArray *psURLs = [so isKindOfClass:NSArray.class] ? (NSArray *)so : DYOrigCallObject(so, @"playURLs");
+            if (![psURLs isKindOfClass:NSArray.class]) psURLs = DYOrigCallObject(so, @"urlList");
+            if (![psURLs isKindOfClass:NSArray.class]) psURLs = DYOrigCallObject(so, @"urls");
+            if (![psURLs isKindOfClass:NSArray.class]) continue;
+            for (id u in (NSArray *)psURLs) {
+                NSString *us = [u isKindOfClass:NSString.class] ? (NSString *)u : ([u isKindOfClass:NSURL.class] ? [(NSURL *)u absoluteString] : nil);
+                if (us.length) {
+                    if (DYOrigContextURLMatched(ctx.activeURLs ?: @[], us)) { playSourceURLMatched = YES; break; }
                 }
             }
+            if (playSourceURLMatched) break;
         }
 
         BOOL firstFrameOK = DYOrigBoolCall(engineNow, @"hasShownFirstFrame");
         if (!firstFrameOK && ctx.playerObj) firstFrameOK = DYOrigBoolCall(ctx.playerObj, @"hasShownFirstFrame");
         NSInteger rw = 0, rh = 0;
         BOOL realDimsOK = DYOrigReadRealVideoSize(ctx.playerObj, engineNow, &rw, &rh);
+        NSInteger ew = 0, eh = 0;
+        if (ctx.groupIndex < ctx.groups.count) {
+            NSDictionary *curGroup = ctx.groups[ctx.groupIndex];
+            ew = [curGroup[@"w"] integerValue];
+            eh = [curGroup[@"h"] integerValue];
+        }
+        BOOL dimsChanged = realDimsOK && (ctx.submitW <= 0 || rw != ctx.submitW || rh != ctx.submitH);
+        BOOL targetDimReached = (realDimsOK && ew > 1 && eh > 1 && rw == ew && rh == eh && dimsChanged);
 
-        // 对齐抖音优化 0x300b0c 播放回调上报：换源生效后读到合法宽高（或档位宽高）即弹「当前播放：%ld × %ld」
-        BOOL targetEvidence = urlMatched || playSourceURLMatched || (playSourceChanged && (progressing || elapsed >= 2.2));
+        // 严格确认：有换源生效证据（URL/流匹配或 playSource 指针已切换）且播放推进/出帧，才判定为当前播放，杜绝假阳性
         BOOL confirmNow = NO;
-        if (ctx.pollTick >= 3) {
-            if (targetEvidence && (progressing || firstFrameOK || elapsed >= 2.4)) {
+        if (ctx.pollTick >= 2) {
+            if ((urlMatched || playSourceURLMatched) && (progressing || firstFrameOK || elapsed >= 1.5)) {
                 confirmNow = YES;
-            } else if (elapsed >= (ctx.isParseSwitch ? 4.8 : 3.4) && (progressing || firstFrameOK)) {
-                confirmNow = YES;
-            } else if (elapsed >= 4.8 && realDimsOK && (rw != ctx.submitW || rh != ctx.submitH)) {
+            } else if (playSourceChanged && (progressing || firstFrameOK) && (dimsChanged || targetDimReached || elapsed >= 2.4) && elapsed >= 1.2) {
                 confirmNow = YES;
             }
         }
@@ -1437,30 +1801,19 @@ static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx
         if (confirmNow) {
             ctx.finished = YES;
             if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
-            NSInteger ew = 0, eh = 0;
-            if (ctx.groupIndex < ctx.groups.count) {
-                NSDictionary *curGroup = ctx.groups[ctx.groupIndex];
-                ew = [curGroup[@"w"] integerValue];
-                eh = [curGroup[@"h"] integerValue];
-            }
-            // 避免切源初期读到旧流的宽高：若宽高未变且不等于目标档位宽高，则优先采用目标原画档位声明的宽高
-            if (!(realDimsOK && ((rw != ctx.submitW || rh != ctx.submitH) || (ew == rw && eh == rh)))) {
-                if (ew > 1 && eh > 1) {
-                    rw = ew; rh = eh;
-                } else if (!realDimsOK) {
-                    DYOrigContextReadSize(ctx.playerObj, engineNow, ctx.videoModel, ew, eh, &rw, &rh);
-                }
+            if (!realDimsOK) {
+                if (ew > 1 && eh > 1) { rw = ew; rh = eh; }
+                else DYOrigContextReadSize(ctx.playerObj, engineNow, ctx.videoModel, ew, eh, &rw, &rh);
             }
             NSString *msg = (rw > 1 && rh > 1) ? [NSString stringWithFormat:@"当前播放：%ld × %ld", (long)rw, (long)rh] : @"当前已在播放这份原画";
             NSTimeInterval hold = DYOrigCapsuleHoldForText(msg, 2.05);
-            DYOrigShowCapsuleWithAvatar(msg, hold, ctx.avatarURL);
+            DYOrigShowCapsuleWithAvatarImage(msg, hold, ctx.avatarURL, ctx.avatarImage);
             return;
         }
 
-        double maxWait = ctx.isParseSwitch ? 12.0 : 7.0;
+        double maxWait = 9.0;
         if (elapsed >= maxWait) {
-            // 原生候选最多尝试 3 组，避免在用户身上长时间反复切源卡死
-            if (groupIdx + 1 < ctx.groups.count && (ctx.isParseSwitch || groupIdx + 1 < 3)) {
+            if (groupIdx + 1 < ctx.groups.count && groupIdx + 1 < 3) {
                 DYOrigSubmitGroup(ctx, groupIdx + 1);
             } else {
                 DYOrigRestorePreviousSource(ctx);
@@ -1487,52 +1840,64 @@ static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupI
     });
 }
 
-static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups, BOOL isParseSwitch) {
+static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups) {
     id videoModel = DYOrigCallObject(aweme, @"video");
-    id player = nil, foundEngine = nil;
-    DYOrigFindActivePlayerAndEngine(aweme, &player, &foundEngine);
+    id playerHint = nil, engineHint = nil;
+    DYOrigFindActivePlayerAndEngine(aweme, &playerHint, &engineHint);
 
-    // 与画面播放器绑定的 engine 优先（抖音优化 [session engine]），避免拿到其他播放器/预加载的 engine
-    id engine = player ? DYOrigCallObject(player, @"engine") : nil;
-    BOOL directOK = [engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:videoId:")] ||
-                    [engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:")];
-    if (!engine || !directOK) {
-        engine = foundEngine;
+    // 抖音优化绑定规则：非代理 player 解包 ALMVideoPlayerWrapper 后取 .player（TTVideoEngine）；BDSimProxyPlayer 走代理分支
+    id innerPlayer = nil, engine = nil, bdsPlayer = nil;
+    DYOrigResolveBoundPlaybackObjects(aweme, playerHint, &innerPlayer, &engine, &bdsPlayer);
+    if (!engine && engineHint && DYOrigCanDirectURLs(engineHint)) engine = engineHint;
+
+    id sessionPlayer = innerPlayer ?: playerHint;
+    BOOL usesProxy = DYOrigIsBDSProxyClass(sessionPlayer) || (bdsPlayer && !DYOrigCanDirectURLs(engine));
+    if (usesProxy && !bdsPlayer) bdsPlayer = DYOrigIsBDSProxyClass(sessionPlayer) ? sessionPlayer : nil;
+    if (usesProxy) {
+        // 原版 usesProxy=YES 时 session.engine 置 nil，仅走 BDS setSource: 分支
+        engine = nil;
     }
-    BOOL engineOK = engine && ([engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:videoId:")] ||
-                               [engine respondsToSelector:NSSelectorFromString(@"ls_setDirectURLs:key:")]);
-    if (!engineOK) {
-        DYOrigShowCapsuleWithAvatar(@"播放器换源接口不兼容", 2.4, DYOrigAvatarURLForAweme(aweme));
+
+    BOOL engineOK = (engine && DYOrigCanDirectURLs(engine));
+    BOOL bdsOK = (bdsPlayer && [bdsPlayer respondsToSelector:NSSelectorFromString(@"setSource:")]);
+    if (!engineOK && !bdsOK) {
+        DYOrigShowCapsuleWithAvatarImage(@"播放器换源接口不兼容", 2.4, DYOrigAvatarURLForAweme(aweme), DYOrigScreenAvatarImage());
         return;
     }
 
     DYOrigSwitchContext *ctx = [DYOrigSwitchContext new];
     ctx.videoModel = videoModel;
-    if (!isParseSwitch && groups.count > 3) {
+    if (groups.count > 3) {
         ctx.groups = [groups subarrayWithRange:NSMakeRange(0, 3)];
     } else {
         ctx.groups = groups ?: @[];
     }
     ctx.awemeID = DYOrigAwemeID(aweme);
+    ctx.avatarImage = DYOrigScreenAvatarImage();
     ctx.avatarURL = DYOrigAvatarURLForAweme(aweme);
-    ctx.playerObj = player;
-    ctx.ttEngine = engine;
-    ctx.prevEnginePlaySource = DYOrigCallObject(engine, @"playSource");
-    ctx.prevInitialURL = DY778Identifier(DYOrigCallObject(engine, @"initialUrlBeforeMdlProxy"));
-    if (!ctx.prevInitialURL.length && player) ctx.prevInitialURL = DY778Identifier(DYOrigCallObject(player, @"currPlayURL"));
-    ctx.isParseSwitch = isParseSwitch;
+    ctx.playerObj = sessionPlayer;
+    ctx.ttEngine = engineOK ? engine : nil;
+    ctx.bdsPlayer = bdsPlayer;
+    ctx.usesProxy = usesProxy;
+    ctx.prevEnginePlaySource = ctx.ttEngine ? DYOrigCallObject(ctx.ttEngine, @"playSource") : nil;
+    ctx.beforeSubmitPlaySource = ctx.prevEnginePlaySource;
+    ctx.prevOsplayerItem = ctx.ttEngine ? DYOrigCallObject(ctx.ttEngine, @"osplayerItem") : nil;
+    ctx.prevInitialURL = ctx.ttEngine ? DY778Identifier(DYOrigCallObject(ctx.ttEngine, @"initialUrlBeforeMdlProxy")) : nil;
+    if (!ctx.prevInitialURL.length && sessionPlayer) ctx.prevInitialURL = DY778Identifier(DYOrigCallObject(sessionPlayer, @"currPlayURL"));
+    NSNumber *resNum = ctx.ttEngine ? DYOrigNumberValue(ctx.ttEngine, @"currentResolution") : nil;
+    ctx.prevResolution = resNum ? resNum.unsignedIntegerValue : 0;
+    ctx.prevBdsSource = bdsPlayer ? (DYOrigCallObject(bdsPlayer, @"playSource") ?: DYOrigCallObject(bdsPlayer, @"source")) : nil;
 
-    id prevPlayerSrc = player ? DYOrigCallObject(player, @"source") : nil;
-    NSString *vid = DY778Identifier(DYOrigCallObject(ctx.prevEnginePlaySource, @"videoID"));
+    NSString *vid = DY778Identifier(DYOrigCallObject(sessionPlayer, @"videoID"));
+    if (!vid.length) vid = DY778Identifier(DYOrigCallObject(ctx.prevEnginePlaySource, @"videoID"));
     if (!vid.length) vid = DY778Identifier(DYOrigCallObject(engine, @"videoID"));
-    if (!vid.length) vid = DY778Identifier(DYOrigCallObject(prevPlayerSrc, @"videoID"));
-    if (!vid.length) vid = DY778Identifier(DYOrigCallObject(player, @"videoID"));
+    if (!vid.length) vid = DY778Identifier(DYOrigCallObject(bdsPlayer, @"videoID"));
     if (!vid.length) vid = DY778Identifier(DYOrigCallObject(videoModel, @"vid"));
     ctx.videoId = vid;
 
     double t = 0;
-    ctx.resumeTime = DYOrigReadCurrentPlaybackTime(player, engine, &t) ? t : 0;
-    double pr = player ? DYOrigDoubleCall(player, @"playbackRate") : 0;
+    ctx.resumeTime = DYOrigReadCurrentPlaybackTime(sessionPlayer, engine, &t) ? t : 0;
+    double pr = sessionPlayer ? DYOrigDoubleCall(sessionPlayer, @"playbackRate") : 0;
     if (pr <= 0.01) pr = DYOrigDoubleCall(engine, @"playbackRate");
     ctx.playbackRate = pr > 0.01 ? pr : 1.0;
     ctx.wantsPlayback = YES;
@@ -1541,7 +1906,7 @@ static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups,
     gDYOrigActiveCtx = ctx;
 
     // 抖音优化 0x2f8b8c：非自动模式点击立即弹「正在准备原画」（清洗掉省略号）
-    DYOrigShowCapsuleWithAvatar(@"正在准备原画…", 0, ctx.avatarURL);
+    DYOrigShowCapsuleWithAvatarImage(@"正在准备原画…", 0, ctx.avatarURL, ctx.avatarImage);
     DYOrigSubmitGroup(ctx, 0);
 }
 
@@ -1558,16 +1923,13 @@ static void DYOrigPlayAweme(id aweme) {
     NSString *currentURL = DYOrigEngineCurrentURL(engine, player);
     NSArray<NSDictionary *> *groups = DYOrigBuildNativeOriginalGroups(videoModel, currentURL, NO);
     if (groups.count == 0) {
-        DYOrigShowCapsule(@"当前作品没有可直接调用的原画源", 2.4);
+        DYOrigShowCapsuleWithAvatarImage(@"当前作品没有可直接调用的原画源", 2.4, DYOrigAvatarURLForAweme(aweme), DYOrigScreenAvatarImage());
         return;
     }
-    DYOrigPerformKernelSwitch(aweme, groups, NO);
+    DYOrigPerformKernelSwitch(aweme, groups);
 }
 
-#pragma mark - 解析接口原画播放（保留独立项 692，换源底层同样走抖音优化原生路径 + 新胶囊）
-
-static NSURLSessionDataTask *gDYOrigParseTask = nil;
-static NSUInteger gDYOrigParseToken = 0;
+#pragma mark - URL 过滤工具
 
 static BOOL DYOrigLooksLikeImageURL(NSString *u) {
     NSString *lower = u.lowercaseString;
@@ -1588,185 +1950,6 @@ static BOOL DYOrigIsWebpageURL(NSString *u) {
         }
     }
     return NO;
-}
-
-static BOOL DYOrigIsParseVideoURL(NSString *u) {
-    if (![u isKindOfClass:NSString.class] || u.length < 12) return NO;
-    NSString *lower = u.lowercaseString;
-    if (![lower hasPrefix:@"http://"] && ![lower hasPrefix:@"https://"]) return NO;
-    if (DYOrigLooksLikeImageURL(lower) || DYOrigIsWebpageURL(lower)) return NO;
-    if ([lower containsString:@".m3u8"] || [lower containsString:@"mime_type=video_hls"] || [lower containsString:@".mpd"]) return NO;
-    return YES;
-}
-
-static NSInteger DYOrigParseURLScore(NSString *u) {
-    NSString *lower = u.lowercaseString;
-    NSInteger score = 0;
-    if ([lower containsString:@"mime_type=video_mp4"]) score += 10;
-    if ([lower containsString:@"douyinvod.com"]) score += 8;
-    if ([lower containsString:@".mp4"]) score += 4;
-    if ([lower containsString:@"/aweme/v1/play"]) score += 5;
-    return score;
-}
-
-static NSArray<NSString *> *DYOrigCleanParseURLs(NSArray<NSString *> *raw) {
-    NSMutableArray<NSString *> *clean = [NSMutableArray array];
-    for (NSString *u in raw) {
-        if (![u isKindOfClass:NSString.class]) continue;
-        NSString *t = [u stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if ([t.lowercaseString hasPrefix:@"http://"]) t = [@"https://" stringByAppendingString:[t substringFromIndex:7]];
-        if (!DYOrigIsParseVideoURL(t)) continue;
-        if (![clean containsObject:t]) [clean addObject:t];
-    }
-    [clean sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
-        NSInteger a = DYOrigParseURLScore(obj1), b = DYOrigParseURLScore(obj2);
-        if (a == b) return NSOrderedSame;
-        return a > b ? NSOrderedAscending : NSOrderedDescending;
-    }];
-    return [clean copy];
-}
-
-static void DYOrigCollectParseFallbackURLs(id node, NSMutableArray<NSString *> *out, NSUInteger depth) {
-    if (!node || node == NSNull.null || out.count >= 4 || depth > 4) return;
-    if ([node isKindOfClass:NSDictionary.class]) {
-        NSDictionary *dict = (NSDictionary *)node;
-        NSArray<NSString *> *priorityKeys = @[@"nwm_video_url", @"no_watermark_url", @"origin_video_url", @"video_url",
-                                              @"videoUrl", @"play_url", @"playUrl", @"video_play_url", @"url"];
-        for (NSString *key in priorityKeys) {
-            id v = dict[key];
-            if ([v isKindOfClass:NSString.class] && DYOrigIsParseVideoURL(v)) {
-                if (![out containsObject:v]) [out addObject:v];
-            } else if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSDictionary.class]) {
-                DYOrigCollectParseFallbackURLs(v, out, depth + 1);
-            }
-        }
-        id data = dict[@"data"];
-        if (data) DYOrigCollectParseFallbackURLs(data, out, depth + 1);
-    } else if ([node isKindOfClass:NSArray.class]) {
-        for (id item in (NSArray *)node) {
-            if (item != node) DYOrigCollectParseFallbackURLs(item, out, depth + 1);
-        }
-    }
-}
-
-static void DYOrigPlayAwemeViaParse(id aweme) {
-    if (!DYEnhanceOriginalParsePlaybackOn() || !aweme) return;
-    id videoModel = DYOrigCallObject(aweme, @"video");
-    if (!videoModel || videoModel == NSNull.null) {
-        DYOrigShowCapsule(@"当前视频还在准备，请稍后重试", 2.2);
-        return;
-    }
-
-    NSString *endpoint = DY778String(@"shareParser.endpoint");
-    if (endpoint.length == 0) {
-        DY778Toast(@"请先在「作品解析」设置里填写解析接口地址");
-        return;
-    }
-    if (![endpoint hasSuffix:@"url="]) {
-        DY778Toast(@"解析接口地址需以 url= 结尾，请在作品解析设置里检查");
-        return;
-    }
-    if (!DY778ShareParserAllowsExternalParsing(aweme)) {
-        DY778Toast(@"当前作品明确非公开或受限，未发送至外部解析器");
-        return;
-    }
-
-    NSString *shareURLString = DY778Identifier(DYOrigCallObject(aweme, @"shareURL"));
-    if (!shareURLString.length) shareURLString = DY778Identifier(DYOrigProp(DYOrigProp(aweme, @"shareInfo"), @"shareUrl"));
-    NSURL *parsedShareURL = [NSURL URLWithString:shareURLString];
-    if (shareURLString.length == 0 || ![@[@"http", @"https"] containsObject:parsedShareURL.scheme.lowercaseString] || !parsedShareURL.host.length) {
-        NSString *aid = DYOrigAwemeID(aweme);
-        if (aid.length) {
-            shareURLString = [NSString stringWithFormat:@"https://www.iesdouyin.com/share/video/%@/", aid];
-            parsedShareURL = [NSURL URLWithString:shareURLString];
-        }
-    }
-    if (shareURLString.length == 0 || !parsedShareURL || !parsedShareURL.host.length) {
-        DY778Toast(@"未获取到当前作品分享链接，无法解析");
-        return;
-    }
-
-    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
-    NSString *encoded = [shareURLString stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
-    NSURL *requestURL = [NSURL URLWithString:[endpoint stringByAppendingString:encoded ?: @""]];
-    if (!requestURL || ![@[@"http", @"https"] containsObject:requestURL.scheme.lowercaseString] || !requestURL.host.length) {
-        DY778Toast(@"解析接口请求地址无效");
-        return;
-    }
-
-    if (gDYOrigParseTask) {
-        [gDYOrigParseTask cancel];
-        gDYOrigParseTask = nil;
-    }
-    if (gDYOrigActiveCtx) {
-        gDYOrigActiveCtx.finished = YES;
-        gDYOrigActiveCtx = nil;
-    }
-    gDYOrigParseToken += 1;
-    NSUInteger token = gDYOrigParseToken;
-
-    NSString *avatarURL = DYOrigAvatarURLForAweme(aweme);
-    DYOrigShowCapsuleWithAvatar(@"正在准备原画…", 0, avatarURL);
-
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:requestURL
-                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                      timeoutInterval:20.0];
-    DY778ShareApplyMediaHeaders(request);
-    gDYOrigParseTask = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *bytes, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
-        BOOL httpOK = (http && http.statusCode >= 200 && http.statusCode < 300);
-        id json = (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) ?
-            [NSJSONSerialization JSONObjectWithData:bytes options:NSJSONReadingFragmentsAllowed error:nil] : nil;
-
-        NSMutableArray<NSString *> *rawCandidates = [NSMutableArray array];
-        if (json) {
-            NSDictionary *mapped = DY778ShareParserMappedResult(json, shareURLString);
-            if ([mapped isKindOfClass:NSDictionary.class]) {
-                NSDictionary *enriched = DY778ShareParserApplyingPostMetadata(mapped, aweme);
-                NSDictionary *sourceResult = [enriched isKindOfClass:NSDictionary.class] ? enriched : mapped;
-                for (NSDictionary *item in DY778ShareParserMediaItems(sourceResult)) {
-                    id v = item[@"videoURL"];
-                    if ([v isKindOfClass:NSString.class] && !DYOrigLooksLikeImageURL(v) && ![rawCandidates containsObject:v]) {
-                        [rawCandidates addObject:v];
-                    }
-                }
-                id topVideo = sourceResult[@"video"];
-                if ([topVideo isKindOfClass:NSString.class] && !DYOrigLooksLikeImageURL(topVideo) && ![rawCandidates containsObject:topVideo]) {
-                    [rawCandidates addObject:topVideo];
-                }
-            }
-            if (rawCandidates.count == 0) {
-                DYOrigCollectParseFallbackURLs(json, rawCandidates, 0);
-            }
-        }
-
-        NSArray<NSString *> *cleanURLs = DYOrigCleanParseURLs(rawCandidates);
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (token != gDYOrigParseToken) return;
-            gDYOrigParseTask = nil;
-
-            if (error) {
-                if (error.code == NSURLErrorCancelled) return;
-                DYOrigShowCapsuleWithAvatar([NSString stringWithFormat:@"解析失败：%@", error.localizedDescription ?: @"网络错误"], 2.6, avatarURL);
-                return;
-            }
-            if (!httpOK || cleanURLs.count == 0) {
-                DYOrigShowCapsuleWithAvatar(@"原画源加载失败，请稍后重试", 2.6, avatarURL);
-                return;
-            }
-
-            NSInteger vmW = DYOrigIntegerFromKeys(videoModel, @[@"width", @"videoWidth"]);
-            NSInteger vmH = DYOrigIntegerFromKeys(videoModel, @[@"height", @"videoHeight"]);
-            NSDictionary *group = @{
-                @"urls": cleanURLs,
-                @"w": @(MAX(vmW, 0)),
-                @"h": @(MAX(vmH, 0))
-            };
-            DYOrigPerformKernelSwitch(aweme, @[group], YES);
-        });
-    }];
-    [gDYOrigParseTask resume];
 }
 
 #pragma mark - 长按面板注入（同时支持新版与经典长按面板）
@@ -1793,8 +1976,7 @@ static BOOL DYOrigIsMarkedGroup(id group) {
 // 注入前过滤掉其他组里的同名插件项（保留原生分组与其他功能），保证面板里只显示我们这一套。
 static BOOL DYOrigIsOriginalPanelTitle(id title) {
     if (![title isKindOfClass:NSString.class]) return NO;
-    return [(NSString *)title isEqualToString:@"原画播放"]
-        || [(NSString *)title isEqualToString:@"原画解析接口播放"];
+    return [(NSString *)title isEqualToString:@"原画播放"];
 }
 
 static NSArray *DYOrigGroupsRemovingDuplicateOriginals(NSArray *groups, BOOL isModern) {
@@ -1837,7 +2019,7 @@ static NSArray *DYOrigGroupsRemovingDuplicateOriginals(NSArray *groups, BOOL isM
     }
 }
 
-static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSString *iconName, NSInteger actionType, BOOL isParse) {
+static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSString *iconName, NSInteger actionType) {
     id item = [[itemClass alloc] init];
     if (!item) return nil;
     DYOrigSetKVC(item, @"awemeModel", aweme);
@@ -1851,8 +2033,7 @@ static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSStr
         id targetAweme = DYOrigProp(itemRef, @"awemeModel") ?: aweme;
         DYOrigDismissLongPressPanel();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (isParse) DYOrigPlayAwemeViaParse(targetAweme);
-            else DYOrigPlayAweme(targetAweme);
+            DYOrigPlayAweme(targetAweme);
         });
     };
     DYOrigSetKVC(item, @"action", [action copy]);
@@ -1862,8 +2043,7 @@ static id DYOrigBuildPanelItem(Class itemClass, id aweme, NSString *title, NSStr
 static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme, BOOL isModern) {
     if (!groups) groups = @[];
     BOOL localOn = DYEnhanceOriginalPlaybackOn();
-    BOOL parseOn = DYEnhanceOriginalParsePlaybackOn();
-    if ((!localOn && !parseOn) || !aweme) return groups;
+    if (!localOn || !aweme) return groups;
     Class itemClass = NSClassFromString(@"AWELongPressPanelBaseViewModel");
     Class groupClass = NSClassFromString(@"AWELongPressPanelViewGroupModel");
     if (!itemClass || !groupClass) return groups;
@@ -1880,20 +2060,14 @@ static NSArray *DYOrigInjectItemIntoGroups(NSArray *groups, id aweme, BOOL isMod
     }
 
     NSMutableArray *items = [NSMutableArray array];
-    if (localOn) {
-        id item = DYOrigBuildPanelItem(itemClass, aweme, @"原画播放", @"ic_playcircle_outlined", 691, NO);
-        if (item) [items addObject:item];
-    }
-    if (parseOn) {
-        id item = DYOrigBuildPanelItem(itemClass, aweme, @"原画解析接口播放", @"ic_cloudarrowdown_outlined_20", 692, YES);
-        if (item) [items addObject:item];
-    }
+    id item = DYOrigBuildPanelItem(itemClass, aweme, @"原画播放", @"ic_playcircle_outlined", 691);
+    if (item) [items addObject:item];
     if (items.count == 0) return groups;
 
     id group = [[groupClass alloc] init];
     if (!group) return groups;
     DYOrigMarkGroup(group);
-    DYOrigSetKVC(group, @"groupType", @(isModern ? (items.count <= 3 ? 11 : 12) : 0));
+    DYOrigSetKVC(group, @"groupType", @(isModern ? 11 : 0));
     if ([group respondsToSelector:NSSelectorFromString(@"setIsModern:")]) {
         DYOrigSetKVC(group, @"isModern", @(isModern));
     }
