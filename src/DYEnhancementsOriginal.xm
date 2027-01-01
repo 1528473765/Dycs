@@ -541,13 +541,6 @@ static BOOL DYOrigLooksLikeUserModel(id obj) {
     return uid.length > 0 && uid.length < 64;
 }
 
-static NSString *DYOrigStringValueOfKey(id obj, NSString *key) {
-    id v = DYOrigProp(obj, key);
-    if ([v isKindOfClass:NSString.class]) return (NSString *)v;
-    if ([v isKindOfClass:NSNumber.class]) return [(NSNumber *)v stringValue];
-    return nil;
-}
-
 // 抖音优化常量表（0x118e048 / 0x118e060 / 0x118e030）：从当前登录服务单例取当前登录用户模型，并校验 currentUserID
 static NSArray *DYOrigCollectUserServiceTargets(void) {
     // 抖音优化 0x672574 hook 铁证：DYUserServiceImp / AWEUserService 的 currentLoginUser（无参返回用户模型）
