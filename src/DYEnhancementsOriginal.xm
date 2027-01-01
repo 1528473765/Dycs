@@ -8,6 +8,7 @@
 #import "DYEnhancements.h"
 #import "DY778Core.h"
 #import "DY778ShareParserModel.h"
+#import "DY778ShareMediaRequest.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -647,6 +648,7 @@ static id DYOrigBestUniPlayer(NSArray *players) {
 @property (nonatomic) NSInteger expectedW;
 @property (nonatomic) NSInteger expectedH;
 @property (nonatomic) BOOL finished;
+@property (nonatomic) BOOL isParseSwitch;
 @end
 
 @implementation DYOrigSwitchContext
@@ -831,6 +833,46 @@ static void DYOrigRestorePreviousSource(DYOrigSwitchContext *ctx) {
 
 static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx);
 
+#pragma mark - 解析直链请求头与纯净换源
+
+// 与 DY778ShareMediaRequest.h 一致的 Safari UA；解析接口直链（如 aweme/v1/play）必须带浏览器 UA + Referer。
+static NSString *DYOrigSafariUA(void) {
+    NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+    NSString *os = [NSString stringWithFormat:@"%ld_%ld", (long)version.majorVersion, (long)version.minorVersion];
+    return [NSString stringWithFormat:@"Mozilla/5.0 (iPhone; CPU iPhone OS %@ like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%ld.0 Mobile/15E148 Safari/604.1", os, (long)version.majorVersion];
+}
+
+static void DYOrigApplyPlaybackHeaders(id uniPlayer, id ttEngine) {
+    NSString *ua = DYOrigSafariUA();
+    NSDictionary *headers = @{
+        @"User-Agent": ua,
+        @"Referer": @"https://www.douyin.com/",
+        @"Accept": @"*/*"
+    };
+    if (uniPlayer) {
+        SEL setInfo = NSSelectorFromString(@"setCustomHeaderInfo:");
+        if ([uniPlayer respondsToSelector:setInfo]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(uniPlayer, setInfo, headers);
+        }
+    }
+    NSMutableArray *engines = [NSMutableArray array];
+    if (ttEngine) [engines addObject:ttEngine];
+    if (uniPlayer) {
+        NSArray *inner = nil;
+        DYOrigExploreGraph(@[uniPlayer], &inner, nil, nil);
+        for (id e in inner) if (![engines containsObject:e]) [engines addObject:e];
+    }
+    SEL setHeaderKV = NSSelectorFromString(@"setCustomHeaderValue:forKey:");
+    for (id e in engines) {
+        if ([e respondsToSelector:setHeaderKV]) {
+            // 类型编码 v32@0:8@16@24：第一个参数为 value，第二个参数为 key
+            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, ua, @"User-Agent");
+            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, @"https://www.douyin.com/", @"Referer");
+            ((void (*)(id, SEL, id, id))objc_msgSend)(e, setHeaderKV, @"*/*", @"Accept");
+        }
+    }
+}
+
 static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
     if (!ctx || ctx.finished || index >= ctx.groups.count) return;
     ctx.groupIndex = index;
@@ -851,14 +893,17 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
         id src = srcCls ? [[srcCls alloc] init] : nil;
         if (src) {
             NSString *vid = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"videoID"));
-            if (!vid.length) vid = DY778Identifier(DYOrigCallObject(ctx.uniPlayer, @"videoID"));
-            NSString *ukey = [NSString stringWithFormat:@"%@.origin.%llu", vid ?: @"dyvideo",
+            if (!vid.length && !ctx.isParseSwitch) vid = DY778Identifier(DYOrigCallObject(ctx.uniPlayer, @"videoID"));
+            NSString *ukey = [NSString stringWithFormat:@"%@.origin.%llu", ctx.isParseSwitch ? @"parse" : (vid ?: @"dyvideo"),
                               (unsigned long long)llround([[NSDate date] timeIntervalSince1970] * 1000.0)];
             ctx.activeURLKey = ukey;
             NSString *fileCs = g[@"fileCs"];
-            if (!fileCs.length) fileCs = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"fileCs"));
 
-            DYOrigSetKVC(src, @"videoID", vid);
+            // 外部解析直链不继承旧源的 videoID 和 fileCs（避免按内部 vid 模型拉取或串码流校验导致死缓冲）
+            if (!ctx.isParseSwitch) {
+                if (!fileCs.length) fileCs = DY778Identifier(DYOrigCallObject(ctx.prevBSimSource, @"fileCs"));
+                DYOrigSetKVC(src, @"videoID", vid);
+            }
             DYOrigSetKVC(src, @"playURLs", urls);
             DYOrigSetKVC(src, @"urlKey", ukey);
             if (fileCs.length) DYOrigSetKVC(src, @"fileCs", fileCs);
@@ -875,7 +920,9 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
             DYOrigSetKVC(src, @"localPath", nil);
 
             DYOrigPausePlayerKernel(ctx.uniPlayer, nil);
+            DYOrigApplyPlaybackHeaders(ctx.uniPlayer, nil);
             DYOrigCallVoidObjObj(ctx.uniPlayer, @"rebuildEngineWithSource:instConfig:", src, ctx.instConfig);
+            DYOrigApplyPlaybackHeaders(ctx.uniPlayer, nil);
             DYOrigSetInitialStartTime(ctx.uniPlayer, nil, targetTime);
             DYOrigCallVoid0(ctx.uniPlayer, @"prepareToPlay");
             DYOrigPausePlayerKernel(ctx.uniPlayer, nil);
@@ -901,8 +948,10 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
         }
         if (newSource) {
             DYOrigPausePlayerKernel(nil, ctx.ttEngine);
+            DYOrigApplyPlaybackHeaders(nil, ctx.ttEngine);
             DYOrigCallVoidObj(ctx.ttEngine, @"_needStopBeforePlayerWithPlaySource:", newSource);
             DYOrigCallVoidObj(ctx.ttEngine, @"setPlaySource:", newSource);
+            DYOrigApplyPlaybackHeaders(nil, ctx.ttEngine);
             DYOrigSetInitialStartTime(nil, ctx.ttEngine, targetTime);
             DYOrigCallVoid0(ctx.ttEngine, @"prepareToPlay");
             DYOrigPausePlayerKernel(nil, ctx.ttEngine);
@@ -914,7 +963,7 @@ static void DYOrigSubmitGroup(DYOrigSwitchContext *ctx, NSUInteger index) {
 }
 
 static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupIdx) {
-    NSArray<NSNumber *> *delays = @[@1.5, @2.8, @4.4];
+    NSArray<NSNumber *> *delays = ctx.isParseSwitch ? @[@2.5, @5.0, @8.5] : @[@1.5, @2.8, @4.4];
     for (NSUInteger i = 0; i < delays.count; i++) {
         double delay = delays[i].doubleValue;
         BOOL isLast = (i == delays.count - 1);
@@ -932,9 +981,12 @@ static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupI
             BOOL urlMatched = keyMatched || DYOrigGroupMatchesCurrentURL(urls, nowURL);
             double nowT = DYOrigContextTime(ctx);
 
+            // 必须真实播放进度推进才算成功，避免解析源卡缓冲时因 urlKey 匹配而误报成功（导致不触发恢复）。
+            BOOL timeAdvanced = (ctx.resumeTime > 0.3) ? (nowT > 0.2 && fabs(nowT - ctx.resumeTime) > 0.12)
+                                                       : (nowT > 0.2);
             BOOL confirmed = NO;
-            if (sizeOK && urlMatched && nowT > 0) confirmed = YES;
-            if (i >= 1 && sizeOK && (nowT > 0.2 || urlMatched)) confirmed = YES;
+            if (timeAdvanced && urlMatched) confirmed = YES;
+            if (i >= 1 && timeAdvanced && sizeOK) confirmed = YES;
 
             if (confirmed) {
                 ctx.finished = YES;
@@ -959,7 +1011,7 @@ static void DYOrigScheduleGroupCheck(DYOrigSwitchContext *ctx, NSUInteger groupI
     }
 }
 
-static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups, NSString *failureReason) {
+static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups, NSString *failureReason, BOOL isParseSwitch) {
     id videoModel = DYOrigCallObject(aweme, @"video");
     NSArray<id> *roots = DYOrigFindCandidateRoots(aweme);
     NSArray *ttEngines = nil, *uniPlayers = nil;
@@ -987,6 +1039,7 @@ static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups,
     ctx.expectedW = [ctx.groups.firstObject[@"w"] integerValue];
     ctx.expectedH = [ctx.groups.firstObject[@"h"] integerValue];
     ctx.failureReason = failureReason ?: @"原画加载失败";
+    ctx.isParseSwitch = isParseSwitch;
 
     if (ctx.uniPlayer && !ctx.prevBSimSource) {
         ctx.uniPlayer = nil;
@@ -1049,7 +1102,7 @@ static void DYOrigPlayAweme(id aweme) {
         return;
     }
 
-    DYOrigPerformKernelSwitch(aweme, groups, @"原画源加载失败");
+    DYOrigPerformKernelSwitch(aweme, groups, @"原画源加载失败", NO);
 }
 
 #pragma mark - 解析接口原画播放
@@ -1063,6 +1116,48 @@ static BOOL DYOrigLooksLikeImageURL(NSString *u) {
         if ([lower containsString:ext]) return YES;
     }
     return NO;
+}
+
+static BOOL DYOrigIsWebpageURL(NSString *u) {
+    NSURL *url = [NSURL URLWithString:u];
+    NSString *host = url.host.lowercaseString ?: @"";
+    NSString *path = url.path.lowercaseString ?: @"";
+    if ([host containsString:@"douyin.com"] || [host containsString:@"iesdouyin.com"]) {
+        if ([path containsString:@"/video/"] || [path containsString:@"/note/"] || [path containsString:@"/share/"]
+            || [path containsString:@"/user/"] || [path containsString:@"/discover"]) {
+            if (![path containsString:@"/aweme/v1/play"]) return YES;
+        }
+    }
+    return NO;
+}
+
+static NSInteger DYOrigParseURLScore(NSString *u) {
+    NSString *lower = u.lowercaseString;
+    NSInteger score = 0;
+    if ([lower containsString:@"mime_type=video_mp4"]) score += 10;
+    if ([lower containsString:@"douyinvod.com"]) score += 8;
+    if ([lower containsString:@".mp4"]) score += 4;
+    if ([lower containsString:@"/aweme/v1/play"]) score += 5;
+    return score;
+}
+
+static NSArray<NSString *> *DYOrigCleanParseURLs(NSArray<NSString *> *raw) {
+    NSMutableArray<NSString *> *clean = [NSMutableArray array];
+    for (NSString *u in raw) {
+        if (![u isKindOfClass:NSString.class]) continue;
+        NSString *t = [u stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([t.lowercaseString hasPrefix:@"http://"]) t = [@"https://" stringByAppendingString:[t substringFromIndex:7]];
+        if (!DYOrigIsUsableVideoURL(t) || DYOrigLooksLikeImageURL(t) || DYOrigIsWebpageURL(t)) continue;
+        NSString *low = t.lowercaseString;
+        if ([low containsString:@".m3u8"] || [low containsString:@"mime_type=video_hls"]) continue;
+        if (![clean containsObject:t]) [clean addObject:t];
+    }
+    [clean sortUsingComparator:^NSComparisonResult(id obj1, id obj2) {
+        NSInteger a = DYOrigParseURLScore(obj1), b = DYOrigParseURLScore(obj2);
+        if (a == b) return NSOrderedSame;
+        return a > b ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return [clean copy];
 }
 
 static void DYOrigCollectParseFallbackURLs(id node, NSMutableArray<NSString *> *out, NSUInteger depth) {
@@ -1149,6 +1244,7 @@ static void DYOrigPlayAwemeViaParse(id aweme) {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:requestURL
                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                       timeoutInterval:20.0];
+    DY778ShareApplyMediaHeaders(request);
     gDYOrigParseTask = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *bytes, NSURLResponse *response, NSError *error) {
         NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
         BOOL httpOK = (http && http.statusCode >= 200 && http.statusCode < 300);
@@ -1177,7 +1273,7 @@ static void DYOrigPlayAwemeViaParse(id aweme) {
             }
         }
 
-        NSArray<NSString *> *cleanURLs = DYOrigCleanURLs(rawCandidates, nil);
+        NSArray<NSString *> *cleanURLs = DYOrigCleanParseURLs(rawCandidates);
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (token != gDYOrigParseToken) return;
@@ -1207,7 +1303,7 @@ static void DYOrigPlayAwemeViaParse(id aweme) {
                 @"w": @(vmW > 0 ? vmW : 0),
                 @"h": @(vmH > 0 ? vmH : 0)
             };
-            DYOrigPerformKernelSwitch(aweme, @[group], @"解析原画直链加载失败");
+            DYOrigPerformKernelSwitch(aweme, @[group], @"解析原画直链加载失败", YES);
         });
     }];
     [gDYOrigParseTask resume];
