@@ -919,16 +919,17 @@ static NSArray *DYOrigNormalizedBitrateItems(id raw) {
     return @[];
 }
 
-// 抖音优化 0x4f2ffc 确认：original_play 使用 ratio=default（4f3120 queryItem ratio/default），由官方接口下发最高原画地址
-static NSString *DYOrigBuildOriginalPlayURL(NSString *uri) {
+// 抖音优化 0x4f2ffc + 0x7b8d34：/aweme/v1/play 通过 ratio 参数下发对应清晰度片源（default 为默认源，4k 请求 4K 片源）
+static NSString *DYOrigBuildPlayURLWithRatio(NSString *uri, NSString *ratio) {
     if (![uri isKindOfClass:NSString.class] || uri.length == 0) return nil;
+    if (![ratio isKindOfClass:NSString.class] || ratio.length == 0) ratio = @"default";
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"];
     if ([uri rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
 
     NSURLComponents *comp = [NSURLComponents componentsWithString:@"https://www.douyin.com/aweme/v1/play/"];
     comp.queryItems = @[
         [NSURLQueryItem queryItemWithName:@"video_id" value:uri],
-        [NSURLQueryItem queryItemWithName:@"ratio" value:@"default"],
+        [NSURLQueryItem queryItemWithName:@"ratio" value:ratio],
         [NSURLQueryItem queryItemWithName:@"line" value:@"0"]
     ];
     return comp.URL.absoluteString;
@@ -1041,6 +1042,98 @@ static NSComparisonResult DYOrigCompareGroupsByPixelsFirst(id obj1, id obj2) {
     return b1 > b2 ? NSOrderedAscending : NSOrderedDescending;
 }
 
+// 抖音优化 0x7b8d34：将 /aweme/v1/play 链接的 query 中 ratio/resolution 等键替换为指定 ratio（不带 SJJ 内部标记参数）
+static NSString *DYOrigRewritePlayURLRatio(NSString *baseURL, NSString *ratio) {
+    if (![baseURL isKindOfClass:NSString.class] || baseURL.length == 0) return nil;
+    NSURL *url = [NSURL URLWithString:baseURL];
+    if (!url) return nil;
+    NSString *host = url.host.lowercaseString ?: @"";
+    NSString *path = url.path.lowercaseString ?: @"";
+    if (![path containsString:@"/aweme/v1/play"]) return nil;
+    if (![host containsString:@"douyin.com"] && ![host containsString:@"amemv.com"]) return nil;
+
+    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSSet *dropKeys = [NSSet setWithArray:@[@"ratio", @"resolution", @"video_quality", @"play_addr_quality", @"sjj_pro_direct", @"sjj_pro_signed"]];
+    NSMutableArray<NSURLQueryItem *> *kept = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenNames = [NSMutableSet set];
+    for (NSURLQueryItem *it in comp.queryItems) {
+        NSString *lower = it.name.lowercaseString ?: @"";
+        if (lower.length == 0 || [dropKeys containsObject:lower] || [seenNames containsObject:lower]) continue;
+        [seenNames addObject:lower];
+        [kept addObject:it];
+    }
+    [kept addObject:[NSURLQueryItem queryItemWithName:@"ratio" value:ratio]];
+    comp.queryItems = kept;
+    return comp.URL.absoluteString;
+}
+
+// 抖音优化 playURL/setBitrateModels 注入 ratio=4k&sjj_pro_signed=1 的机制等价实现：
+// 收集 playURL 与各码率模型里的 /aweme/v1/play 基础 URL，改写为 ratio=4k，同时生成干净的 video_id + ratio=4k 官方链接
+static NSArray<NSString *> *DYOrigCollectRatio4KPlayURLs(id videoModel, NSString **outURI) {
+    NSMutableArray *urlContainers = [NSMutableArray array];
+    for (NSString *ck in @[@"playURL", @"play_url", @"playAddr", @"h264URL"]) {
+        id c = DYOrigProp(videoModel, ck);
+        if (c && c != NSNull.null) [urlContainers addObject:c];
+    }
+    for (NSString *field in @[@"bitrateModels_origin", @"manualBitrateModels", @"bitrateModels"]) {
+        id raw = DYOrigProp(videoModel, field);
+        for (id item in DYOrigNormalizedBitrateItems(raw)) {
+            if (urlContainers.count >= 64) break;
+            id pa = DYOrigProp(item, @"playAddr");
+            [urlContainers addObject:(pa ?: item)];
+        }
+    }
+
+    NSMutableArray<NSString *> *ratioURLs = [NSMutableArray array];
+    NSString *foundURI = nil;
+    for (id container in urlContainers) {
+        NSMutableArray<NSString *> *found = [NSMutableArray array];
+        DYOrigCollectURLsFromValue(container, found, 0);
+        for (NSString *u in found) {
+            if (![u isKindOfClass:NSString.class]) continue;
+            NSString *ru = DYOrigRewritePlayURLRatio(u, @"4k");
+            if (ru.length && ![ratioURLs containsObject:ru] && ratioURLs.count < 6) {
+                [ratioURLs addObject:ru];
+            }
+            if (!foundURI.length) {
+                NSURLComponents *c = [NSURLComponents componentsWithString:u];
+                for (NSURLQueryItem *it in c.queryItems) {
+                    if ([it.name isEqualToString:@"video_id"] && it.value.length) {
+                        if (DYOrigBuildPlayURLWithRatio(it.value, @"4k").length) {
+                            foundURI = it.value;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!foundURI.length) {
+        for (NSString *uk in @[@"uri", @"URI", @"videoURI", @"videoUri"]) {
+            id cand = DYOrigProp(videoModel, uk);
+            if (![cand isKindOfClass:NSString.class]) continue;
+            if (DYOrigBuildPlayURLWithRatio(cand, @"4k").length) { foundURI = cand; break; }
+        }
+    }
+    if (!foundURI.length) {
+        for (id container in urlContainers) {
+            id cand = DYOrigProp(container, @"uri");
+            if (![cand isKindOfClass:NSString.class]) continue;
+            if (DYOrigBuildPlayURLWithRatio(cand, @"4k").length) { foundURI = cand; break; }
+        }
+    }
+
+    NSString *clean4K = DYOrigBuildPlayURLWithRatio(foundURI, @"4k");
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
+    if (clean4K.length) [ordered addObject:clean4K];
+    for (NSString *ru in ratioURLs) {
+        if (![ordered containsObject:ru] && ordered.count < 4) [ordered addObject:ru];
+    }
+    if (outURI) *outURI = foundURI;
+    return [ordered copy];
+}
+
 static NSArray<NSDictionary *> *DYOrigBuildNativeOriginalGroups(id videoModel, NSString *currentURL, BOOL allowCurrentURL) {
     NSMutableArray<NSDictionary *> *allGroups = [NSMutableArray array];
     NSMutableSet<NSString *> *seenPrimary = [NSMutableSet set];
@@ -1095,18 +1188,52 @@ static NSArray<NSDictionary *> *DYOrigBuildNativeOriginalGroups(id videoModel, N
         for (NSString *uk in @[@"URI", @"uri", @"videoURI", @"videoUri", @"videoId", @"video_id", @"vid"]) {
             id cand = DYOrigProp(srcObj, uk);
             if (![cand isKindOfClass:NSString.class]) continue;
-            NSString *built = DYOrigBuildOriginalPlayURL(cand);
+            NSString *built = DYOrigBuildPlayURLWithRatio(cand, @"default");
             if (built.length) { origPlayURL = built; foundURI = cand; break; }
         }
         if (origPlayURL.length) break;
     }
 
+    NSString *ratio4KURI = nil;
+    NSArray<NSString *> *ratio4KURLs = DYOrigCollectRatio4KPlayURLs(videoModel, &ratio4KURI);
+
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
-    // 已明确估算出 4K 的高清组最优先；紧接着放独立 original_play 组（绝不让 2K 的 urls[0] 抢先）
-    for (NSDictionary *g in ranked) {
-        if ([g[@"pixels"] integerValue] >= (NSInteger)(8294400 * 0.85)) [result addObject:g];
+    NSInteger kw = (vmW > vmH) ? 3840 : 2160;
+    NSInteger kh = (vmW > vmH) ? 2160 : 3840;
+    if (ratio4KURLs.count) {
+        // 第 1 组：ratio=4k 官方 4K 片源（与抖音优化 playURL 改写一致），同组 URLs 均为 ratio=4k
+        [result addObject:@{
+            @"urls": [ratio4KURLs subarrayWithRange:NSMakeRange(0, MIN(ratio4KURLs.count, (NSUInteger)4))],
+            @"w": @(kw), @"h": @(kh),
+            @"pixels": @(8294400), @"sortPixels": @(8294400),
+            @"fps": @0.0, @"bitrate": @0.0,
+            @"playbackKey": ratio4KURI ?: ratio4KURLs[0]
+        }];
+        // 第 2 组：纯 video_id + ratio=4k 单独作为独立候选
+        NSString *first4K = ratio4KURLs.firstObject;
+        if (first4K.length) {
+            [result addObject:@{
+                @"urls": @[first4K],
+                @"w": @(kw), @"h": @(kh),
+                @"pixels": @(8294400), @"sortPixels": @(8294400),
+                @"fps": @0.0, @"bitrate": @0.0,
+                @"playbackKey": ratio4KURI ?: first4K
+            }];
+        }
     }
-    if (origPlayURL.length && (allowCurrentURL || !DYOrigGroupIsCurrentStream(@[origPlayURL], currentURL))) {
+
+    // 第 3..4 组：只补真实宽高像素已达 4K 的现成组（不按 gearName 虚估像素），总候选严格不超过 4 组
+    for (NSDictionary *g in ranked) {
+        if (result.count >= 4) break;
+        if ([g[@"pixels"] integerValue] < (NSInteger)(8294400 * 0.85)) continue;
+        NSString *u0 = g[@"urls"][0];
+        BOOL dup = NO;
+        for (NSDictionary *kept in result) {
+            if (DYOrigURLsSameStream(u0, kept[@"urls"][0])) { dup = YES; break; }
+        }
+        if (!dup) [result addObject:g];
+    }
+    if (result.count == 0 && origPlayURL.length && (allowCurrentURL || !DYOrigGroupIsCurrentStream(@[origPlayURL], currentURL))) {
         [result addObject:@{
             @"urls": @[origPlayURL],
             @"w": @(MAX(vmW, 0)), @"h": @(MAX(vmH, 0)),
@@ -1114,11 +1241,6 @@ static NSArray<NSDictionary *> *DYOrigBuildNativeOriginalGroups(id videoModel, N
             @"fps": @0.0, @"bitrate": @0.0,
             @"playbackKey": foundURI ?: origPlayURL
         }];
-    }
-    for (NSDictionary *g in ranked) {
-        if (result.count >= 12) break;
-        if ([g[@"pixels"] integerValue] >= (NSInteger)(8294400 * 0.85)) continue;
-        [result addObject:g];
     }
     return [result copy];
 }
@@ -1627,6 +1749,8 @@ static void DYOrigResolveBoundPlaybackObjects(id aweme, id playerHint, id *inner
 @property (nonatomic) NSInteger submitW;
 @property (nonatomic) NSInteger submitH;
 @property (nonatomic) NSInteger targetPixels;
+@property (nonatomic) double preparationStartWall;
+@property (nonatomic) NSUInteger lastCapsuleRefreshTick;
 @end
 
 @implementation DYOrigSwitchContext
@@ -2019,42 +2143,39 @@ static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx
         BOOL switchEvidence = (urlMatched || playSourceURLMatched || playSourceChanged);
         BOOL playingEvidence = (progressing || firstFrameOK || elapsed >= 1.5);
 
-        // 严格按「实际播出来的像素数」验收最高画质：只要播出来的还是低清（如 2K），就给爬坡窗口后自动换下一组
-        if (ctx.pollTick >= 2 && switchEvidence && playingEvidence) {
-            if (ctx.targetPixels <= 0 || (realDimsOK && curPixels >= (NSInteger)((double)ctx.targetPixels * 0.85))) {
-                ctx.finished = YES;
-                if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
-                if (!realDimsOK) {
-                    NSDictionary *curG = ctx.groups[ctx.groupIndex];
-                    NSInteger ew = [curG[@"w"] integerValue];
-                    NSInteger eh = [curG[@"h"] integerValue];
-                    if (ew > 1 && eh > 1) { rw = ew; rh = eh; }
-                    else DYOrigContextReadSize(ctx.playerObj, engineNow, ctx.videoModel, ew, eh, &rw, &rh);
-                }
-                NSString *msg = (rw > 1 && rh > 1) ? [NSString stringWithFormat:@"当前播放：%ld × %ld", (long)rw, (long)rh] : @"当前已在播放这份原画";
-                NSTimeInterval hold = DYOrigCapsuleHoldForText(msg, 3.2);
-                DYOrigShowCapsuleWithAvatarImage(msg, hold, ctx.avatarURL, ctx.avatarImage);
-                return;
+        NSInteger targetP = ctx.targetPixels > 0 ? ctx.targetPixels : (NSInteger)8294400;
+        double totalElapsed = nowWall - ctx.preparationStartWall;
+
+        // 1. 真实解码像素达到目标 4K 即判成功（ratio=4k 接口 302 跳转后 URL 域名改变，不能依赖 URL 字符串匹配）
+        if (ctx.pollTick >= 2 && realDimsOK && curPixels >= (NSInteger)((double)targetP * 0.85) && playingEvidence) {
+            ctx.finished = YES;
+            if (ctx == gDYOrigActiveCtx) gDYOrigActiveCtx = nil;
+            if (ctx.changedMediaLoader && ctx.ttEngine) {
+                DYOrigCallVoidBool(ctx.ttEngine, @"setMedialoaderEnable:", NO);
+                ctx.changedMediaLoader = NO;
             }
-            // 已切到本组但播出来的清晰度未达标：4.2 秒内等 ABR 爬坡，到点仍未达标立即试下一组
-            if (elapsed >= 4.2) {
-                if (groupIdx + 1 < ctx.groups.count) {
-                    DYOrigSubmitGroup(ctx, groupIdx + 1);
-                } else {
-                    DYOrigRestorePreviousSource(ctx);
-                }
-                return;
-            }
+            NSString *msg = [NSString stringWithFormat:@"当前播放：%ld × %ld", (long)rw, (long)rh];
+            NSTimeInterval hold = DYOrigCapsuleHoldForText(msg, 3.2);
+            DYOrigShowCapsuleWithAvatarImage(msg, hold, ctx.avatarURL, ctx.avatarImage);
+            return;
         }
 
-        // 完全未换源生效/未起播的组，6.5 秒超时换下一组（最多尝试 ctx.groups.count 组）
-        if (elapsed >= 6.5) {
-            if (groupIdx + 1 < ctx.groups.count) {
+        // 2. 每组最多 3.2s（完全未换源 4.0s），总准备硬超时 10.0s —— 绝不一直卡在「正在准备原画」
+        double groupBudget = (switchEvidence || playSourceChanged) ? 3.2 : 4.0;
+        BOOL lateStage = (totalElapsed >= 7.6 && elapsed >= 2.0);
+        if (totalElapsed >= 10.0 || elapsed >= groupBudget || lateStage) {
+            if (totalElapsed < 7.6 && groupIdx + 1 < ctx.groups.count) {
                 DYOrigSubmitGroup(ctx, groupIdx + 1);
             } else {
                 DYOrigRestorePreviousSource(ctx);
             }
             return;
+        }
+
+        // 每约 2 秒刷新一次准备中胶囊计时，防止旧超时提前把胶囊收掉
+        if (ctx.pollTick >= ctx.lastCapsuleRefreshTick + 8) {
+            ctx.lastCapsuleRefreshTick = ctx.pollTick;
+            DYOrigShowCapsuleWithAvatarImage(@"正在准备原画", 6.0, ctx.avatarURL, ctx.avatarImage);
         }
     } @catch (NSException *exception) {
         (void)exception;
@@ -2103,8 +2224,8 @@ static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups)
 
     DYOrigSwitchContext *ctx = [DYOrigSwitchContext new];
     ctx.videoModel = videoModel;
-    if (groups.count > 8) {
-        ctx.groups = [groups subarrayWithRange:NSMakeRange(0, 8)];
+    if (groups.count > 4) {
+        ctx.groups = [groups subarrayWithRange:NSMakeRange(0, 4)];
     } else {
         ctx.groups = groups ?: @[];
     }
@@ -2154,8 +2275,10 @@ static void DYOrigPerformKernelSwitch(id aweme, NSArray<NSDictionary *> *groups)
     if (gDYOrigActiveCtx) gDYOrigActiveCtx.finished = YES;
     gDYOrigActiveCtx = ctx;
 
-    // 抖音优化 0x2f8b8c：非自动模式点击立即弹「正在准备原画」（清洗掉省略号）
-    DYOrigShowCapsuleWithAvatarImage(@"正在准备原画…", 0, ctx.avatarURL, ctx.avatarImage);
+    // 抖音优化：点击立即弹「正在准备原画」；最多尝试 4 组、总 deadline 10s 内必定有结果
+    ctx.preparationStartWall = [[NSDate date] timeIntervalSince1970];
+    ctx.lastCapsuleRefreshTick = 0;
+    DYOrigShowCapsuleWithAvatarImage(@"正在准备原画", 8.0, ctx.avatarURL, ctx.avatarImage);
     DYOrigSubmitGroup(ctx, 0);
 }
 
