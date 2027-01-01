@@ -200,12 +200,19 @@ static CGRect DYEnhIdentityFrameInSuperview(UIView *view) {
 }
 
 static CGFloat DYEnhLiveChromeLift(UIView *container) {
-    NSNumber *original = DYEnhOriginalHeight(DYEnhTableForView(container));
+    UITableView *table = DYEnhTableForView(container);
+    NSNumber *original = DYEnhOriginalHeight(table);
     UIView *contentView = DYEnhCellContentView(container);
-    if (!original || !contentView) return 0.0;
+    if (!original || !contentView || !table) return 0.0;
+    CGFloat originalHeight = original.doubleValue;
     CGFloat fullHeight = CGRectGetHeight(contentView.bounds);
-    if (CGRectGetHeight(container.bounds) < fullHeight - kDYEnhGeometryTolerance) return 0.0;
-    return MAX(0.0, fullHeight - original.doubleValue);
+    if (!isfinite(originalHeight) || originalHeight <= 0.0 || !isfinite(fullHeight)) return 0.0;
+    if (!DYEnhPinnedHeightSane(originalHeight, container)) return 0.0;
+    // 只看行内容与表是否仍处于撑高状态：进出直播间时容器自身的 bounds 可能还没跟上
+    // （转场/复用的瞬间），此前按容器高度判定会把抬升清零，退出直播间后预览信息就掉回底栏下面。
+    if (fullHeight <= originalHeight + kDYEnhGeometryTolerance) return 0.0;
+    if (CGRectGetHeight(table.bounds) <= originalHeight + kDYEnhGeometryTolerance) return 0.0;
+    return fullHeight - originalHeight;
 }
 
 static BOOL DYEnhLiveWatermarkNeedsLift(UIImageView *watermark, UIView *container, CGFloat lift) {
@@ -233,6 +240,28 @@ static void DYEnhSyncLiveChrome(UIView *container) {
         && DYEnhLiveWatermarkNeedsLift(watermark, container, lift);
     DYEnhanceSetTransform(watermark, liftWatermark
         ? CGAffineTransformMakeTranslation(0.0, -lift) : CGAffineTransformIdentity);
+}
+
+static void DYEnhResyncLiveChrome(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhResyncLiveChrome(); });
+        return;
+    }
+    for (UIView *container in gDYEnhLiveContainers.allObjects) DYEnhSyncLiveChrome(container);
+}
+// 点进直播间再退出后，预览页会重新布局并可能被抖音复位控件；单次 layoutSubviews 抢在复位之前就白做了。
+// 出现/布局回调时立刻同步一次，并在后面几个时间点再补几次，保证最终停在抬升后的位置。
+static void DYEnhResyncLiveChromeSoon(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DYEnhResyncLiveChromeSoon(); });
+        return;
+    }
+    DYEnhResyncLiveChrome();
+    static const double delays[] = { 0.05, 0.2, 0.5, 1.2 };
+    for (NSUInteger i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ DYEnhResyncLiveChrome(); });
+    }
 }
 
 #pragma mark - 播放页背景与底栏透明
@@ -549,10 +578,15 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     %orig;
     if (DYEnhanceVideoFullscreenOn()) DYEnhSyncTableLayout(self.tableView);
 }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYEnhResyncLiveChromeSoon();
+}
 %end
 %hook AWEPlayInteractionViewController
 - (void)viewDidLayoutSubviews {
     %orig;
+    DYEnhResyncLiveChrome();
     UIView *view = self.viewIfLoaded;
     if (!view || !DYEnhanceVideoFullscreenOn()) return;
     CGFloat original = DYEnhOriginalHeight((UITableView *)DYEnhTableForView(view)).doubleValue;
@@ -561,6 +595,10 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     if (fabs(CGRectGetMinY(frame)) <= kDYEnhGeometryTolerance
         && CGRectGetHeight(frame) <= original + kDYEnhGeometryTolerance) return;
     view.frame = CGRectMake(CGRectGetMinX(frame), 0, CGRectGetWidth(frame), original);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYEnhResyncLiveChromeSoon();
 }
 %end
 %end
@@ -670,6 +708,24 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
 - (void)layoutSubviews {
     %orig;
     DYEnhSyncLiveChrome(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    DYEnhSyncLiveChrome(self);
+    if (self.window) DYEnhResyncLiveChromeSoon();
+}
+%end
+%end
+
+%group DYEnhLivePreviewPageHooks
+%hook AWELiveNewPreStreamViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DYEnhResyncLiveChromeSoon();
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DYEnhResyncLiveChrome();
 }
 %end
 %end
@@ -827,6 +883,7 @@ static CGRect DYEnhAdjustSetFrame(UIView *view, CGRect frame) {
     if (NSClassFromString(@"AWEDetailFeedListContainer")) %init(DYEnhDetailListHooks);
     if (NSClassFromString(@"AWELivePostWorkLiveCardLayoutDataLayer")) %init(DYEnhLiveCardHook);
     if (NSClassFromString(@"AWELivePreStream4LayerContainerView")) %init(DYEnhLiveChromeHooks);
+    if (NSClassFromString(@"AWELiveNewPreStreamViewController")) %init(DYEnhLivePreviewPageHooks);
     if (NSClassFromString(@"AWEDPlayerViewController_Merge")) %init(DYEnhMergeHooks);
     if (NSClassFromString(@"AWEPlayVideoViewController")) %init(DYEnhPlayerBackdropHooks);
     if (NSClassFromString(@"AFDPureModePageContainerViewController")) %init(DYEnhPurePageHooks);
