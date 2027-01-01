@@ -9,8 +9,7 @@ static NSHashTable<AWEDProgressStateChangeContainer *> *gDYEnhProgressStates;
 static NSHashTable<AWEFeedProgressSlider *> *gDYEnhSliders;
 
 @class DYEnhTimeView;
-static void DYEnhRelayoutTimeViewForOwner(id owner);
-static void DYEnhScheduleTimeLayoutRefresh(void);
+static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner);
 
 void DYEnhanceProgressAlwaysVisibleRefresh(void) {
     if (!NSThread.isMainThread) {
@@ -271,10 +270,10 @@ static void DYEnhApplyStackLift(UIView *stack) {
         [gDYEnhRightStacks addObject:stack];
     }
     // 按增量叠加位移，不直接覆写 transform：别的插件（如「抖音优化」）对同一个栈也有位移时互不覆盖。
-    DYEnhanceSetTransform(stack, CGAffineTransformMakeTranslation(0, -DYEnhTimeLiftHeight));
+    // 右列（拍同款/头像等）和上方时长标签实际重叠时，按重叠量多抬一点让开，标签始终留在进度条右端。
+    CGFloat lift = right ? DYEnhTimeOverlapLift(stack, DYEnhInteractionOwner(stack)) : DYEnhTimeLiftHeight;
+    DYEnhanceSetTransform(stack, CGAffineTransformMakeTranslation(0, -lift));
     objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (right) DYEnhRelayoutTimeViewForOwner(DYEnhInteractionOwner(stack));
-    DYEnhScheduleTimeLayoutRefresh();
 }
 
 static void DYEnhanceProgressStackLiftRefresh(void) {
@@ -334,7 +333,6 @@ static void DYEnhTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desired, 
 - (void)refresh;
 - (void)layoutLabels;
 - (CGRect)visibleLabelsRect;
-- (CGFloat)avoidRightColumnShift;
 @end
 @implementation DYEnhTimeView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -424,47 +422,12 @@ static void DYEnhTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desired, 
         CGFloat leadingX = _inlineFits ? CGRectGetMinX(bar) - DYEnhTimeInlineGap - leadingWidth : CGRectGetMinX(bar);
         _leadingLabel.frame = CGRectMake([self pixelAligned:leadingX], top, leadingWidth, height);
     }
-    CGFloat shift = [self avoidRightColumnShift];
-    if (shift > 0.5) {
-        CGRect trailingFrame = _trailingLabel.frame;
-        trailingFrame.origin.x -= shift;
-        _trailingLabel.frame = trailingFrame;
-        if (split) {
-            CGRect leadingFrame = _leadingLabel.frame;
-            leadingFrame.origin.x -= shift;
-            _leadingLabel.frame = leadingFrame;
-        }
-    }
 }
 - (CGRect)visibleLabelsRect {
     CGRect rect = CGRectNull;
     if (!_leadingLabel.hidden) rect = CGRectUnion(rect, _leadingLabel.frame);
     if (!_trailingLabel.hidden) rect = CGRectUnion(rect, _trailingLabel.frame);
     return rect;
-}
-// 上方样式的时长标签会和右列「拍同款」抢位置（别的插件把进度条/列位移后尤其明显）：
-// 量出实际重叠量，把时长标签整体向左让开，不动抖音原生控件。
-- (CGFloat)avoidRightColumnShift {
-    if (!DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle()) || !self.window || !gDYEnhRightStacks) return 0.0;
-    id owner = DYEnhInteractionOwner(self);
-    if (!owner) return 0.0;
-    CGRect label = [self visibleLabelsRect];
-    if (CGRectIsEmpty(label)) return 0.0;
-    CGRect labelWindow = [self convertRect:label toView:nil];
-    if (CGRectIsEmpty(labelWindow)) return 0.0;
-    CGFloat shift = 0.0;
-    for (UIView *stack in gDYEnhRightStacks.allObjects) {
-        if (!stack.window || DYEnhInteractionOwner(stack) != owner) continue;
-        CGRect stackWindow = [stack convertRect:stack.bounds toView:nil];
-        if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) continue;
-        if (CGRectGetMinY(labelWindow) >= CGRectGetMaxY(stackWindow)) continue;
-        if (CGRectGetMaxY(labelWindow) <= CGRectGetMinY(stackWindow)) continue;
-        CGFloat needed = CGRectGetMaxX(labelWindow) - (CGRectGetMinX(stackWindow) - 4.0);
-        if (needed > shift) shift = needed;
-    }
-    if (shift <= 0.5) return 0.0;
-    CGFloat limit = CGRectGetMinX(labelWindow) - 4.0;
-    return limit > 0.0 ? MIN(shift, limit) : 0.0;
 }
 @end
 static DYEnhTimeView *DYEnhTimeViewOf(UIView *container) {
@@ -481,29 +444,29 @@ static DYEnhTimeView *DYEnhTimeViewForOwner(id owner) {
     }
     return nil;
 }
-static void DYEnhRelayoutTimeViewForOwner(id owner) {
+// 右列栈与上方时长标签的实际重叠量：正常情况正好等于基础抬升量；进度条被别的插件整体顶高时，
+// 按重叠量把右列多抬一点让开，标签仍固定在进度条右端，不再横向漂移。
+static CGFloat DYEnhTimeOverlapLift(UIView *stack, id owner) {
+    if (!stack || !stack.superview || !stack.window || !gDYEnhRightStacks) return DYEnhTimeLiftHeight;
+    if (!DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle())) return DYEnhTimeLiftHeight;
     DYEnhTimeView *view = DYEnhTimeViewForOwner(owner);
-    if (view) [view layoutLabels];
-}
-static void DYEnhRefreshTimeLayouts(void) {
-    if (!gDYEnhTimeContainers) return;
-    for (UIView *container in gDYEnhTimeContainers.allObjects) {
-        DYEnhTimeView *view = DYEnhTimeViewOf(container);
-        if (!view) continue;
-        if (!CGRectEqualToRect(view.frame, container.bounds)) view.frame = container.bounds;
-        [view layoutLabels];
-    }
-}
-// 本帧布局收尾后再量一次：别的插件对栈/进度条的位移若发生在我们的钩子之后，也能让时长标签避开右列。
-static void DYEnhScheduleTimeLayoutRefresh(void) {
-    if (!NSThread.isMainThread) return;
-    static BOOL scheduled;
-    if (scheduled) return;
-    scheduled = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        scheduled = NO;
-        DYEnhRefreshTimeLayouts();
-    });
+    if (!view || !view.window) return DYEnhTimeLiftHeight;
+    [view layoutLabels];
+    CGRect label = [view visibleLabelsRect];
+    if (CGRectIsEmpty(label)) return DYEnhTimeLiftHeight;
+    CGRect labelWindow = [view convertRect:label toView:nil];
+    if (CGRectIsEmpty(labelWindow)) return DYEnhTimeLiftHeight;
+    CGRect bounds = stack.bounds;
+    CGPoint center = stack.center;
+    CGRect plain = CGRectMake(center.x - bounds.size.width * 0.5, center.y - bounds.size.height * 0.5,
+                              bounds.size.width, bounds.size.height);
+    CGRect stackWindow = [stack.superview convertRect:plain toView:nil];
+    if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) return DYEnhTimeLiftHeight;
+    if (CGRectGetMaxX(labelWindow) <= CGRectGetMinX(stackWindow) + 4.0) return DYEnhTimeLiftHeight;
+    if (CGRectGetMinX(labelWindow) >= CGRectGetMaxX(stackWindow) - 4.0) return DYEnhTimeLiftHeight;
+    CGFloat needed = CGRectGetMaxY(stackWindow) + 2.0 - CGRectGetMinY(labelWindow);
+    if (needed <= DYEnhTimeLiftHeight) return DYEnhTimeLiftHeight;
+    return MIN(needed, 40.0);
 }
 static void DYEnhTimeSync(UIView *container) {
     DYEnhTimeView *view = DYEnhTimeViewOf(container);
