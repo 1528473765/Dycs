@@ -214,8 +214,8 @@ static UIFont *DYOrigCapsuleFont(NSString *text) {
 
 static void DYOrigLayoutCapsule(void) {
     if (!gDYOrigCapsuleHost || !gDYOrigCapsuleLabel) return;
-    UIWindow *window = gDYOrigCapsuleHost.superview;
-    if (!window || ![window isKindOfClass:UIWindow.class]) window = DY778ActiveWindow();
+    UIView *superView = gDYOrigCapsuleHost.superview;
+    UIWindow *window = [superView isKindOfClass:UIWindow.class] ? (UIWindow *)superView : DY778ActiveWindow();
     if (!window) return;
 
     NSString *text = gDYOrigCapsuleLabel.text ?: @"";
@@ -578,7 +578,7 @@ static BOOL DYOrigGroupIsCurrentStream(NSArray<NSString *> *urls, NSString *curr
     return NO;
 }
 
-static NSArray<NSDictionary *> *DYOrigGroupFromBitrateItem(id item, id videoModel, NSInteger vmW, NSInteger vmH, NSString *currentURL) {
+static NSDictionary *DYOrigGroupFromBitrateItem(id item, id videoModel, NSInteger vmW, NSInteger vmH, NSString *currentURL) {
     if (!item || item == NSNull.null) return nil;
     NSMutableArray<NSString *> *urls = [NSMutableArray array];
     DYOrigCollectURLsFromValue(item, urls, 0);
