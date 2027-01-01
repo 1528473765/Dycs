@@ -8,6 +8,10 @@
 static NSHashTable<AWEDProgressStateChangeContainer *> *gDYEnhProgressStates;
 static NSHashTable<AWEFeedProgressSlider *> *gDYEnhSliders;
 
+@class DYEnhTimeView;
+static void DYEnhRelayoutTimeViewForOwner(id owner);
+static void DYEnhScheduleTimeLayoutRefresh(void);
+
 void DYEnhanceProgressAlwaysVisibleRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DYEnhanceProgressAlwaysVisibleRefresh(); });
@@ -192,6 +196,7 @@ static BOOL DYEnhPadSync(UIView *slider, CGFloat inset, BOOL wakeup) {
 static const CGFloat DYEnhTimeLiftHeight = 12;
 static char kDYEnhStackLiftedKey;
 static NSHashTable<UIView *> *gDYEnhStackViews;
+static NSHashTable<UIView *> *gDYEnhRightStacks;
 
 static BOOL DYEnhViewTreeContainsClass(UIView *view, Class cls, NSUInteger depth) {
     if (!view || !cls) return NO;
@@ -210,13 +215,17 @@ static NSUInteger DYEnhViewTreeCountClass(UIView *view, Class cls) {
     return count;
 }
 
-static BOOL DYEnhStackInPlayInteraction(UIView *stack) {
+static id DYEnhInteractionOwner(UIView *view) {
     Class cls = NSClassFromString(@"AWEPlayInteractionViewController");
-    if (!cls) return NO;
-    for (UIResponder *responder = stack.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:cls]) return YES;
+    if (!cls) return nil;
+    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:cls]) return responder;
     }
-    return NO;
+    return nil;
+}
+
+static BOOL DYEnhStackInPlayInteraction(UIView *stack) {
+    return DYEnhInteractionOwner(stack) != nil;
 }
 
 static BOOL DYEnhIsRightStack(UIView *stack) {
@@ -245,20 +254,27 @@ static BOOL DYEnhIsInfoStack(UIView *stack) {
 
 static void DYEnhApplyStackLift(UIView *stack) {
     BOOL above = DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle());
-    BOOL target = above && (DYEnhIsRightStack(stack) || DYEnhIsInfoStack(stack));
+    BOOL right = above && DYEnhIsRightStack(stack);
+    BOOL target = right || (above && DYEnhIsInfoStack(stack));
     BOOL owned = objc_getAssociatedObject(stack, &kDYEnhStackLiftedKey) != nil;
     if (!target) {
         if (owned) {
-            stack.transform = CGAffineTransformIdentity;
+            DYEnhanceSetTransform(stack, CGAffineTransformIdentity);
             objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
     if (!gDYEnhStackViews) gDYEnhStackViews = [NSHashTable weakObjectsHashTable];
     [gDYEnhStackViews addObject:stack];
-    CGAffineTransform targetTransform = CGAffineTransformMakeTranslation(0, -DYEnhTimeLiftHeight);
-    if (!CGAffineTransformEqualToTransform(stack.transform, targetTransform)) stack.transform = targetTransform;
+    if (right) {
+        if (!gDYEnhRightStacks) gDYEnhRightStacks = [NSHashTable weakObjectsHashTable];
+        [gDYEnhRightStacks addObject:stack];
+    }
+    // 按增量叠加位移，不直接覆写 transform：别的插件（如「抖音优化」）对同一个栈也有位移时互不覆盖。
+    DYEnhanceSetTransform(stack, CGAffineTransformMakeTranslation(0, -DYEnhTimeLiftHeight));
     objc_setAssociatedObject(stack, &kDYEnhStackLiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (right) DYEnhRelayoutTimeViewForOwner(DYEnhInteractionOwner(stack));
+    DYEnhScheduleTimeLayoutRefresh();
 }
 
 static void DYEnhanceProgressStackLiftRefresh(void) {
@@ -317,6 +333,8 @@ static void DYEnhTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desired, 
 - (void)syncVisibility;
 - (void)refresh;
 - (void)layoutLabels;
+- (CGRect)visibleLabelsRect;
+- (CGFloat)avoidRightColumnShift;
 @end
 @implementation DYEnhTimeView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -406,10 +424,86 @@ static void DYEnhTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desired, 
         CGFloat leadingX = _inlineFits ? CGRectGetMinX(bar) - DYEnhTimeInlineGap - leadingWidth : CGRectGetMinX(bar);
         _leadingLabel.frame = CGRectMake([self pixelAligned:leadingX], top, leadingWidth, height);
     }
+    CGFloat shift = [self avoidRightColumnShift];
+    if (shift > 0.5) {
+        CGRect trailingFrame = _trailingLabel.frame;
+        trailingFrame.origin.x -= shift;
+        _trailingLabel.frame = trailingFrame;
+        if (split) {
+            CGRect leadingFrame = _leadingLabel.frame;
+            leadingFrame.origin.x -= shift;
+            _leadingLabel.frame = leadingFrame;
+        }
+    }
+}
+- (CGRect)visibleLabelsRect {
+    CGRect rect = CGRectNull;
+    if (!_leadingLabel.hidden) rect = CGRectUnion(rect, _leadingLabel.frame);
+    if (!_trailingLabel.hidden) rect = CGRectUnion(rect, _trailingLabel.frame);
+    return rect;
+}
+// 上方样式的时长标签会和右列「拍同款」抢位置（别的插件把进度条/列位移后尤其明显）：
+// 量出实际重叠量，把时长标签整体向左让开，不动抖音原生控件。
+- (CGFloat)avoidRightColumnShift {
+    if (!DYEnhTimeStyleAbove(DYEnhTimeCurrentStyle()) || !self.window || !gDYEnhRightStacks) return 0.0;
+    id owner = DYEnhInteractionOwner(self);
+    if (!owner) return 0.0;
+    CGRect label = [self visibleLabelsRect];
+    if (CGRectIsEmpty(label)) return 0.0;
+    CGRect labelWindow = [self convertRect:label toView:nil];
+    if (CGRectIsEmpty(labelWindow)) return 0.0;
+    CGFloat shift = 0.0;
+    for (UIView *stack in gDYEnhRightStacks.allObjects) {
+        if (!stack.window || DYEnhInteractionOwner(stack) != owner) continue;
+        CGRect stackWindow = [stack convertRect:stack.bounds toView:nil];
+        if (CGRectGetWidth(stackWindow) <= 0.0 || CGRectGetHeight(stackWindow) <= 0.0) continue;
+        if (CGRectGetMinY(labelWindow) >= CGRectGetMaxY(stackWindow)) continue;
+        if (CGRectGetMaxY(labelWindow) <= CGRectGetMinY(stackWindow)) continue;
+        CGFloat needed = CGRectGetMaxX(labelWindow) - (CGRectGetMinX(stackWindow) - 4.0);
+        if (needed > shift) shift = needed;
+    }
+    if (shift <= 0.5) return 0.0;
+    CGFloat limit = CGRectGetMinX(labelWindow) - 4.0;
+    return limit > 0.0 ? MIN(shift, limit) : 0.0;
 }
 @end
 static DYEnhTimeView *DYEnhTimeViewOf(UIView *container) {
     return container ? objc_getAssociatedObject(container, DYEnhTimeViewKey) : nil;
+}
+static DYEnhTimeView *DYEnhTimeViewForOwner(id owner) {
+    if (!owner || !gDYEnhTimeContainers) return nil;
+    for (UIView *container in gDYEnhTimeContainers.allObjects) {
+        DYEnhTimeView *view = DYEnhTimeViewOf(container);
+        if (!view || !view.slider) continue;
+        if (DYEnhInteractionOwner(view) != owner) continue;
+        if (!CGRectEqualToRect(view.frame, container.bounds)) view.frame = container.bounds;
+        return view;
+    }
+    return nil;
+}
+static void DYEnhRelayoutTimeViewForOwner(id owner) {
+    DYEnhTimeView *view = DYEnhTimeViewForOwner(owner);
+    if (view) [view layoutLabels];
+}
+static void DYEnhRefreshTimeLayouts(void) {
+    if (!gDYEnhTimeContainers) return;
+    for (UIView *container in gDYEnhTimeContainers.allObjects) {
+        DYEnhTimeView *view = DYEnhTimeViewOf(container);
+        if (!view) continue;
+        if (!CGRectEqualToRect(view.frame, container.bounds)) view.frame = container.bounds;
+        [view layoutLabels];
+    }
+}
+// 本帧布局收尾后再量一次：别的插件对栈/进度条的位移若发生在我们的钩子之后，也能让时长标签避开右列。
+static void DYEnhScheduleTimeLayoutRefresh(void) {
+    if (!NSThread.isMainThread) return;
+    static BOOL scheduled;
+    if (scheduled) return;
+    scheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        DYEnhRefreshTimeLayouts();
+    });
 }
 static void DYEnhTimeSync(UIView *container) {
     DYEnhTimeView *view = DYEnhTimeViewOf(container);
