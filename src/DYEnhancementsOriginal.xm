@@ -2021,14 +2021,7 @@ static void DYOrigRunGroupPollTick(DYOrigSwitchContext *ctx, NSUInteger groupIdx
         if (!firstFrameOK && ctx.playerObj) firstFrameOK = DYOrigBoolCall(ctx.playerObj, @"hasShownFirstFrame");
         NSInteger rw = 0, rh = 0;
         BOOL realDimsOK = DYOrigReadRealVideoSize(ctx.playerObj, engineNow, &rw, &rh);
-        NSInteger ew = 0, eh = 0;
-        if (ctx.groupIndex < ctx.groups.count) {
-            NSDictionary *curGroup = ctx.groups[ctx.groupIndex];
-            ew = [curGroup[@"w"] integerValue];
-            eh = [curGroup[@"h"] integerValue];
-        }
-        BOOL dimsChanged = realDimsOK && (ctx.submitW <= 0 || rw != ctx.submitW || rh != ctx.submitH);
-        (void)dimsChanged;
+
         NSInteger curPixels = realDimsOK ? (NSInteger)((double)rw * (double)rh) : 0;
         BOOL switchEvidence = (urlMatched || playSourceURLMatched || playSourceChanged);
         BOOL playingEvidence = (progressing || firstFrameOK || elapsed >= 1.5);
